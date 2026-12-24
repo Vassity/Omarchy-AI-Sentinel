@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 340" width="1000" height="340" role="img" aria-label="AI Sentinel Architecture">
+  <defs>
+    <linearGradient id="archBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0d111a"/>
+      <stop offset="100%" stop-color="#0a0e16"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/>
+    </marker>
+    <marker id="arrowGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#10b981"/>
+    </marker>
+    <marker id="arrowRose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#f43f5e"/>
+    </marker>
+  </defs>
+
+  <rect x="2" y="2" width="996" height="336" rx="18" fill="url(#archBg)" stroke="#243044" stroke-width="2"/>
+  <text x="32" y="38" font-family="Inter, system-ui, sans-serif" font-size="14" font-weight="700" fill="#cbd5e1" letter-spacing="1">SYSTEM ARCHITECTURE &amp; DATAFLOW</text>
+
+  <!-- Column 1: Hardware & OS -->
+  <g transform="translate(30, 64)">
+    <rect x="0" y="0" width="190" height="240" rx="14" fill="#121826" stroke="#2c3b55"/>
+    <text x="95" y="28" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="11" font-weight="700" fill="#38bdf8">HARDWARE &amp; OS</text>
+    <rect x="16" y="44" width="158" height="38" rx="8" fill="#1a2234" stroke="#334155"/>
+    <text x="95" y="67" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="11.5" fill="#f1f5f9">nvidia-smi / DRM</text>
+    <rect x="16" y="92" width="158" height="38" rx="8" fill="#1a2234" stroke="#334155"/>
+    <text x="95" y="115" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="11.5" fill="#f1f5f9">/proc &amp; meminfo</text>
+    <rect x="16" y="140" width="158" height="38" rx="8" fill="#1a2234" stroke="#334155"/>
+    <text x="95" y="163" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="11.5" fill="#f1f5f9">ss -tlpn (ports)</text>
+    <rect x="16" y="188" width="158" height="38" rx="8" fill="#1a2234" stroke="#334155"/>
+    <text x="95" y="211" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="11.5" fill="#f1f5f9">systemd user/sys</text>
+  </g>
+
+  <!-- Column 2: Core Python Scripts -->
+  <g transform="translate(278, 64)">
+    <rect x="0" y="0" width="210" height="110" rx="14" fill="#121826" stroke="#8b5cf6" stroke-opacity="0.7"/>
+    <text x="105" y="28" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="11" font-weight="700" fill="#a78bfa">ASYNC SAMPLER</text>
+    <text x="105" y="54" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="12" font-weight="700" fill="#f8fafc">ai-sampler.py</text>
+    <text x="105" y="75" text-anchor="middle" font-family="Inter, system-ui, sans-serif" font-size="11" fill="#94a3b8">8-worker thread pool</text>
+    <text x="105" y="92" text-anchor="middle" font-family="Inter, system-ui, sans-serif" font-size="11" fill="#94a3b8">Lazy RssAnon · parallel probes</text>
+
+    <rect x="0" y="130" width="210" height="110" rx="14" fill="#121826" stroke="#f43f5e" stroke-opacity="0.7"/>
+    <text x="105" y="158" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="11" font-weight="700" fill="#fb7185">SAFE DISPATCHER</text>
+    <text x="105" y="184" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="12" font-weight="700" fill="#f8fafc">ai-ctl.py</text>
+    <text x="105" y="205" text-anchor="middle" font-family="Inter, system-ui, sans-serif" font-size="11" fill="#94a3b8">Protected-PID guards</text>
+    <text x="105" y="222" text-anchor="middle" font-family="Inter, system-ui, sans-serif" font-size="11" fill="#94a3b8">No shell=True · atomic state</text>
+  </g>
+
+  <!-- Column 3: Omarchy Shell UI -->
+  <g transform="translate(546, 64)">
+    <rect x="0" y="0" width="194" height="240" rx="14" fill="#121826" stroke="#10b981" stroke-opacity="0.7"/>
+    <text x="97" y="28" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="11" font-weight="700" fill="#34d399">OMARCHY SHELL UI</text>
+    <rect x="16" y="48" width="162" height="58" rx="9" fill="#162231" stroke="#2d4356"/>
+    <text x="97" y="72" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="12" font-weight="700" fill="#f8fafc">BarWidget.qml</text>
+    <text x="97" y="91" text-anchor="middle" font-family="Inter, system-ui, sans-serif" font-size="11" fill="#94a3b8">Status dot &amp; ShellIpc</text>
+
+    <rect x="16" y="122" width="162" height="62" rx="9" fill="#162231" stroke="#2d4356"/>
+    <text x="97" y="147" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="12" font-weight="700" fill="#f8fafc">Panel.qml</text>
+    <text x="97" y="166" text-anchor="middle" font-family="Inter, system-ui, sans-serif" font-size="11" fill="#94a3b8">VRAM/RAM · Presets · Log</text>
+
+    <rect x="16" y="198" width="162" height="28" rx="7" fill="#1a2234" stroke="#334155"/>
+    <text x="97" y="216" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10.5" fill="#cbd5e1">i18n/en · pt-BR</text>
+  </g>
+
+  <!-- Column 4: Local AI Backends -->
+  <g transform="translate(794, 64)">
+    <rect x="0" y="0" width="176" height="240" rx="14" fill="#121826" stroke="#2c3b55"/>
+    <text x="88" y="28" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="11" font-weight="700" fill="#38bdf8">AI BACKENDS</text>
+    <rect x="16" y="44" width="144" height="32" rx="7" fill="#1a2234" stroke="#334155"/>
+    <text x="88" y="64" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="11" fill="#f1f5f9">llama.cpp / router</text>
+    <rect x="16" y="84" width="144" height="32" rx="7" fill="#1a2234" stroke="#334155"/>
+    <text x="88" y="104" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="11" fill="#f1f5f9">Ollama API</text>
+    <rect x="16" y="124" width="144" height="32" rx="7" fill="#1a2234" stroke="#334155"/>
+    <text x="88" y="144" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="11" fill="#f1f5f9">vLLM / TGI</text>
+    <rect x="16" y="164" width="144" height="32" rx="7" fill="#1a2234" stroke="#334155"/>
+    <text x="88" y="184" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="11" fill="#f1f5f9">Strata / DSH</text>
+    <rect x="16" y="204" width="144" height="24" rx="6" fill="#1a2234" stroke="#334155"/>
+    <text x="88" y="220" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10.5" fill="#94a3b8">+ CUDA / ROCm</text>
+  </g>
+
+  <!-- Arrows -->
+  <line x1="220" y1="120" x2="274" y2="120" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="247" y="110" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="9" fill="#7dd3fc">telemetry</text>
+
+  <line x1="488" y1="118" x2="542" y2="118" stroke="#10b981" stroke-width="2" marker-end="url(#arrowGreen)"/>
+  <text x="515" y="108" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="9" fill="#6ee7b7">JSON</text>
+
+  <line x1="546" y1="228" x2="492" y2="228" stroke="#f43f5e" stroke-width="2" marker-end="url(#arrowRose)"/>
+  <text x="519" y="218" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="9" fill="#fda4af">actions</text>
+
+  <line x1="740" y1="170" x2="790" y2="170" stroke="#38bdf8" stroke-width="2" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <text x="765" y="160" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="9" fill="#7dd3fc">HTTP</text>
+
+  <path d="M 383 240 L 383 316 L 882 316 L 882 308" fill="none" stroke="#f43f5e" stroke-width="1.8" stroke-dasharray="5,4" marker-end="url(#arrowRose)"/>
+  <text x="630" y="310" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="9.5" fill="#fda4af">systemctl stop · keep_alive:0 · SIGTERM / SIGKILL</text>
+</svg>

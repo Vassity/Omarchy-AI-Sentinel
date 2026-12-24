@@ -1,0 +1,108 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320" role="img" aria-label="AI Sentinel Banner">
+  <defs>
+    <linearGradient id="canvas" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0d111a"/>
+      <stop offset="55%" stop-color="#101624"/>
+      <stop offset="100%" stop-color="#0a0e16"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#8b5cf6"/>
+      <stop offset="50%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+    <linearGradient id="logoRing" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#8b5cf6"/>
+      <stop offset="52%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+    <radialGradient id="glowLeft" cx="16%" cy="48%" r="34%">
+      <stop offset="0%" stop-color="#8b5cf6" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#0d111a" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowRight" cx="84%" cy="46%" r="36%">
+      <stop offset="0%" stop-color="#06b6d4" stop-opacity="0.20"/>
+      <stop offset="100%" stop-color="#0d111a" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#334155" stroke-opacity="0.16" stroke-width="1"/>
+    </pattern>
+  </defs>
+
+  <!-- Main Card -->
+  <rect x="2" y="2" width="1196" height="316" rx="22" fill="url(#canvas)" stroke="#243044" stroke-width="2"/>
+  <rect x="2" y="2" width="1196" height="316" rx="22" fill="url(#grid)"/>
+  <rect x="2" y="2" width="1196" height="316" rx="22" fill="url(#glowLeft)"/>
+  <rect x="2" y="2" width="1196" height="316" rx="22" fill="url(#glowRight)"/>
+
+  <!-- Top Accent Hairline -->
+  <rect x="24" y="2" width="1152" height="3" rx="1.5" fill="url(#accentGrad)" opacity="0.85"/>
+
+  <!-- Embedded Emblem -->
+  <g transform="translate(64, 68)">
+    <rect x="0" y="0" width="152" height="152" rx="34" fill="#111827" stroke="#2a3850" stroke-width="2"/>
+    <path d="M76 20 L118 37 L118 75 C118 103 98 122 76 132 C54 122 34 103 34 75 L34 37 Z"
+          fill="#0f172a" stroke="url(#logoRing)" stroke-width="4.5" stroke-linejoin="round"/>
+    <circle cx="76" cy="70" r="21" fill="none" stroke="#263147" stroke-width="5"/>
+    <path d="M76 49 A21 21 0 1 1 57 79" fill="none" stroke="url(#logoRing)" stroke-width="5" stroke-linecap="round"/>
+    <polygon points="76,58 86,64 86,76 76,82 66,76 66,64" fill="#0f172a" stroke="#38bdf8" stroke-width="2.2" stroke-linejoin="round"/>
+    <circle cx="76" cy="70" r="4.5" fill="#10b981"/>
+    <rect x="53" y="100" width="46" height="6.5" rx="3.2" fill="#1e293b"/>
+    <rect x="53" y="100" width="14" height="6.5" rx="3.2" fill="#64748b"/>
+    <rect x="69" y="100" width="20" height="6.5" rx="2.8" fill="url(#logoRing)"/>
+    <circle cx="112" cy="34" r="5" fill="#10b981"/>
+  </g>
+
+  <!-- Title & Tagline -->
+  <text x="248" y="122" font-family="Inter, 'Segoe UI', system-ui, -apple-system, sans-serif" font-size="56" font-weight="800" fill="#f8fafc" letter-spacing="-1.2">AI Sentinel</text>
+  <rect x="548" y="88" width="66" height="28" rx="14" fill="#1e293b" stroke="#38bdf8" stroke-opacity="0.55" stroke-width="1.2"/>
+  <text x="581" y="107" text-anchor="middle" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="13" font-weight="700" fill="#38bdf8">v1.5.0</text>
+
+  <text x="250" y="162" font-family="Inter, 'Segoe UI', system-ui, -apple-system, sans-serif" font-size="21" font-weight="500" fill="#cbd5e1">Local AI server supervisor &amp; VRAM telemetry</text>
+  <text x="250" y="191" font-family="Inter, 'Segoe UI', system-ui, -apple-system, sans-serif" font-size="16" fill="#94a3b8">Built natively for Omarchy Linux &amp; Quickshell</text>
+
+  <!-- Feature Pills -->
+  <g transform="translate(250, 224)" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="12" font-weight="600">
+    <rect x="0" y="0" width="128" height="30" rx="8" fill="#162033" stroke="#2c3c58"/>
+    <circle cx="16" cy="15" r="3.5" fill="#10b981"/>
+    <text x="28" y="19" fill="#e2e8f0">NVIDIA / ROCm</text>
+
+    <rect x="138" y="0" width="136" height="30" rx="8" fill="#162033" stroke="#2c3c58"/>
+    <circle cx="154" cy="15" r="3.5" fill="#38bdf8"/>
+    <text x="166" y="19" fill="#e2e8f0">Zero-Root API</text>
+
+    <rect x="284" y="0" width="126" height="30" rx="8" fill="#162033" stroke="#2c3c58"/>
+    <circle cx="300" cy="15" r="3.5" fill="#8b5cf6"/>
+    <text x="312" y="19" fill="#e2e8f0">Systemd-Aware</text>
+
+    <rect x="420" y="0" width="142" height="30" rx="8" fill="#162033" stroke="#2c3c58"/>
+    <circle cx="436" cy="15" r="3.5" fill="#f43f5e"/>
+    <text x="448" y="19" fill="#e2e8f0">1-Click Release</text>
+  </g>
+
+  <!-- Right Live Telemetry Card Preview -->
+  <g transform="translate(838, 56)">
+    <rect x="0" y="0" width="302" height="208" rx="16" fill="#0f1522" stroke="#2a3750" stroke-width="1.5"/>
+    <rect x="16" y="16" width="270" height="36" rx="9" fill="#13262e" stroke="#10b981" stroke-opacity="0.45"/>
+    <circle cx="34" cy="34" r="5" fill="#10b981"/>
+    <text x="48" y="38" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="11.5" font-weight="700" fill="#f8fafc">LOCAL SERVER READY</text>
+    <text x="272" y="38" text-anchor="end" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="10" font-weight="700" fill="#10b981">GPU OK</text>
+
+    <!-- VRAM Meter -->
+    <text x="18" y="76" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="10.5" font-weight="700" fill="#94a3b8">GPU VRAM USAGE</text>
+    <text x="284" y="76" text-anchor="end" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="10.5" font-weight="700" fill="#38bdf8">7.4 / 12.0 GB (62%)</text>
+    <rect x="18" y="86" width="266" height="10" rx="5" fill="#1e293b"/>
+    <rect x="18" y="86" width="32" height="10" rx="5" fill="#64748b"/>
+    <rect x="52" y="86" width="132" height="10" rx="4" fill="url(#accentGrad)"/>
+
+    <!-- RAM Meter -->
+    <text x="18" y="122" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="10.5" font-weight="700" fill="#94a3b8">SYSTEM RAM USAGE</text>
+    <text x="284" y="122" text-anchor="end" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="10.5" font-weight="700" fill="#8b5cf6">10.4 / 31.2 GB (33%)</text>
+    <rect x="18" y="132" width="266" height="10" rx="5" fill="#1e293b"/>
+    <rect x="18" y="132" width="76" height="10" rx="5" fill="#64748b"/>
+    <rect x="96" y="132" width="20" height="10" rx="4" fill="#8b5cf6"/>
+
+    <!-- Release Button -->
+    <rect x="18" y="160" width="266" height="32" rx="8" fill="#3b1623" stroke="#f43f5e" stroke-opacity="0.7"/>
+    <text x="151" y="180" text-anchor="middle" font-family="Inter, system-ui, sans-serif" font-size="11.5" font-weight="700" fill="#fda4af">⏹  Release All VRAM &amp; Stop AI Servers</text>
+  </g>
+</svg>

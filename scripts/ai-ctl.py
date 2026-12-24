@@ -15,7 +15,19 @@ import urllib.request
 CONFIG_DIR = os.path.expanduser("~/.config/omarchy-ai-sentinel")
 CUSTOM_PRESETS_FILE = os.path.join(CONFIG_DIR, "custom_presets.json")
 EVENTS_FILE = os.path.join(CONFIG_DIR, "events.json")
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 MAX_EVENTS = 100
+_STATE_MODULE = None
+
+
+def _load_state_module():
+    global _STATE_MODULE
+    if _STATE_MODULE is None:
+        state_path = os.path.join(SCRIPT_DIR, "sentinel_state.py")
+        spec = importlib.util.spec_from_file_location("sentinel_state", state_path)
+        _STATE_MODULE = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(_STATE_MODULE)
+    return _STATE_MODULE
 
 # Core system, window manager, desktop compositor, and user session components
 # that must NEVER be killed or signaled under any circumstances.
@@ -33,20 +45,6 @@ PROTECTED_COMMS = {
     "wayland-session", "uwsm", "owed", "kwin_wayland", "sway", "waybar",
 }
 
-FORBIDDEN_SERVICE_KEYWORDS = (
-    "wayland", "hyprland", "desktop", "session", "quickshell",
-    "user@", "app.slice", "app-", "systemd", "dbus", "xdg",
-    "portal", "fcitx", "gnome", "pipewire", "wireplumber",
-    "pulseaudio", "polkit", "graphical",
-)
-
-ALLOWED_AI_SERVICE_PREFIXES = (
-    "llama-server", "llama-router", "qwen4-server", "ollama", "strata", "voicestudio",
-    "voxtype", "vllm", "koboldcpp", "tgi", "text-generation", "lmstudio",
-    "localai", "tabbyapi", "aphrodite",
-)
-
-
 def _load_sampler_module():
     sampler_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ai-sampler.py")
     spec = importlib.util.spec_from_file_location("ai_sampler", sampler_path)
@@ -56,48 +54,16 @@ def _load_sampler_module():
 
 
 def load_custom_presets():
-    if not os.path.exists(CUSTOM_PRESETS_FILE):
-        return []
-    try:
-        with open(CUSTOM_PRESETS_FILE, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        if isinstance(data, list):
-            items = data
-        elif isinstance(data, dict):
-            items = data.get("presets", [])
-        else:
-            return []
-        if not isinstance(items, list):
-            return []
-        return [
-            {
-                "id": str(item.get("id", "")).strip(),
-                "name": str(item.get("name", "")).strip(),
-                "pattern": str(item.get("pattern", "")).strip(),
-                "cmd": str(item.get("cmd", "")).strip(),
-                "gpu_budget_mib": _parse_nonnegative(item.get("gpu_budget_mib")),
-                "context_size": _parse_nonnegative(item.get("context_size")),
-            }
-            for item in items
-            if isinstance(item, dict) and item.get("id") and item.get("name") and item.get("cmd")
-        ]
-    except Exception:
-        return []
+    return _load_state_module().load_custom_presets(CUSTOM_PRESETS_FILE)
 
 
 def _parse_nonnegative(value):
-    try:
-        return max(0, min(int(value or 0), 16_777_216))
-    except (ValueError, TypeError, OverflowError):
-        return 0
+    state = _load_state_module()
+    return state.parse_nonnegative(value, state.MAX_CONTEXT_SIZE)
 
 
 def save_custom_presets(presets):
-    os.makedirs(CONFIG_DIR, exist_ok=True)
-    tmp_path = f"{CUSTOM_PRESETS_FILE}.tmp.{os.getpid()}"
-    with open(tmp_path, "w", encoding="utf-8") as f:
-        json.dump({"presets": presets}, f, indent=2)
-    os.replace(tmp_path, CUSTOM_PRESETS_FILE)
+    _load_state_module().save_custom_presets(presets, CUSTOM_PRESETS_FILE, config_dir=CONFIG_DIR)
 
 
 def _derive_pattern_from_cmd(argv, fallback_id):
@@ -178,15 +144,7 @@ def remove_preset(preset_id):
 
 
 def _get_ollama_base_url():
-    host = os.environ.get("OLLAMA_HOST", "").strip()
-    if not host:
-        return "http://127.0.0.1:11434"
-    if not host.startswith(("http://", "https://")):
-        host = f"http://{host}"
-    host = host.replace("://0.0.0.0", "://127.0.0.1").replace("://[::]", "://127.0.0.1")
-    if not re.search(r":\d+$", host.rstrip("/")):
-        host = f"{host.rstrip('/')}:11434"
-    return host.rstrip("/")
+    return _load_state_module().get_ollama_base_url()
 
 
 def unload_ollama_model(model_tag):
@@ -220,7 +178,7 @@ def unload_all_ollama_models():
 
 
 def unload_llama_router():
-    port = os.environ.get("LLAMA_ROUTER_PORT", "11435").strip() or "11435"
+    port = _load_state_module().get_llama_router_port()
     try:
         req = urllib.request.Request(f"http://127.0.0.1:{port}/unload", data=b"{}")
         with urllib.request.urlopen(req, timeout=1.0):
@@ -231,29 +189,7 @@ def unload_llama_router():
 
 
 def get_systemd_unit(pid):
-    try:
-        with open(f"/proc/{pid}/cgroup", "r", encoding="utf-8", errors="replace") as f:
-            content = f.read()
-        user_pattern = r"(?:^|/)user@\d+\.service/(?:.*/)?([^/\s]+\.service)"
-        system_pattern = r"(?:^|/)system\.slice/(?:.*/)?([^/\s]+\.service)"
-        for line in content.splitlines():
-            m = re.search(user_pattern, line)
-            if m:
-                unit = m.group(1).lower()
-                if any(k in unit for k in FORBIDDEN_SERVICE_KEYWORDS):
-                    continue
-                if any(unit.startswith(p) for p in ALLOWED_AI_SERVICE_PREFIXES):
-                    return {"unit": m.group(1), "scope": "user"}
-            m = re.search(system_pattern, line)
-            if m:
-                unit = m.group(1).lower()
-                if any(k in unit for k in FORBIDDEN_SERVICE_KEYWORDS):
-                    continue
-                if any(unit.startswith(p) for p in ALLOWED_AI_SERVICE_PREFIXES):
-                    return {"unit": m.group(1), "scope": "system"}
-    except Exception:
-        pass
-    return None
+    return _load_state_module().get_systemd_service(pid)
 
 
 def is_safe_to_kill(pid):
@@ -312,10 +248,17 @@ def stop_target(target):
     # Idle Ollama is represented by a synthetic API target because its daemon
     # PID is not a model runner. The packaged Ollama daemon is system managed.
     if str(target) == "ollama-daemon":
-        result = subprocess.run(["systemctl", "stop", "ollama.service"], capture_output=True, text=True)
+        try:
+            result = subprocess.run(["systemctl", "stop", "ollama.service"], capture_output=True, text=True, timeout=5)
+        except subprocess.TimeoutExpired:
+            print("Timed out stopping ollama.service")
+            record_event("error", "Timed out stopping ollama.service")
+            return False
         if result.returncode != 0:
             detail = (result.stderr or result.stdout or "permission denied").strip().splitlines()
-            print(f"Could not stop ollama.service: {detail[-1] if detail else 'permission denied'}")
+            msg = detail[-1] if detail else "permission denied"
+            print(f"Could not stop ollama.service: {msg}")
+            record_event("error", "Failed to stop ollama.service", msg)
             return False
         print("Stopped ollama.service")
         record_event("stop", "Stopped ollama.service")
@@ -324,7 +267,9 @@ def stop_target(target):
     # Case 1: Ollama model tag
     if str(target).startswith("ollama:"):
         model_tag = str(target).split("ollama:", 1)[1]
-        return unload_ollama_model(model_tag)
+        ok = unload_ollama_model(model_tag)
+        record_event("stop" if ok else "error", f"{'Unloaded' if ok else 'Failed to unload'} Ollama model: {model_tag}")
+        return ok
 
     try:
         pid = int(target)
@@ -364,18 +309,27 @@ def stop_target(target):
         systemctl = ["systemctl"] + (["--user"] if service["scope"] == "user" else [])
         check = subprocess.run(systemctl + ["is-active", "--quiet", unit])
         if check.returncode == 0:
-            stopped = subprocess.run(systemctl + ["stop", unit], capture_output=True, text=True)
+            try:
+                stopped = subprocess.run(systemctl + ["stop", unit], capture_output=True, text=True, timeout=5)
+            except subprocess.TimeoutExpired:
+                print(f"Timed out stopping {unit}")
+                record_event("error", f"Timed out stopping {unit}")
+                return False
             if stopped.returncode != 0:
                 detail = (stopped.stderr or stopped.stdout or "permission denied").strip().splitlines()
-                print(f"Could not stop {unit}: {detail[-1] if detail else 'permission denied'}")
+                msg = detail[-1] if detail else "permission denied"
+                print(f"Could not stop {unit}: {msg}")
+                record_event("error", f"Failed to stop {unit}", msg)
                 return False
             for _ in range(10):
                 time.sleep(0.1)
-                chk = subprocess.run(systemctl + ["is-active", "--quiet", unit])
+                chk = subprocess.run(systemctl + ["is-active", "--quiet", unit], timeout=2)
                 if chk.returncode != 0:
                     print(f"Stopped {unit}")
+                    record_event("stop", f"Stopped {unit}")
                     return True
             print(f"Stop requested for {unit}")
+            record_event("stop", f"Stop requested for {unit}")
             return True
 
     # Case 3: Check if PID is llama-router, trigger /unload first
@@ -404,6 +358,7 @@ def stop_target(target):
                 os.kill(pid, 0)
             except OSError:
                 print(f"Stopped PID {pid}")
+                record_event("stop", f"Stopped PID {pid}")
                 return True
 
         if is_safe_to_kill(pid):
@@ -419,6 +374,7 @@ def stop_target(target):
                     pass
 
         print(f"Force stopped PID {pid}")
+        record_event("stop", f"Force stopped PID {pid}")
         return True
     except ProcessLookupError:
         return True
@@ -454,21 +410,17 @@ def stop_all():
         "ollama.service",
     ]
     for s in allowed_services:
-        check = subprocess.run(["systemctl", "--user", "is-active", "--quiet", s])
-        if check.returncode == 0:
-            result = subprocess.run(["systemctl", "--user", "stop", s], capture_output=True, text=True)
-            if result.returncode == 0:
-                stopped_count += 1
-            else:
-                stop_errors.append((result.stderr or result.stdout or s).strip().splitlines()[-1])
-        # Some installs run model servers as system units (notably Ollama).
-        check = subprocess.run(["systemctl", "is-active", "--quiet", s])
-        if check.returncode == 0:
-            result = subprocess.run(["systemctl", "stop", s], capture_output=True, text=True)
-            if result.returncode == 0:
-                stopped_count += 1
-            else:
-                stop_errors.append((result.stderr or result.stdout or s).strip().splitlines()[-1])
+        for prefix in (["systemctl", "--user"], ["systemctl"]):
+            try:
+                check = subprocess.run(prefix + ["is-active", "--quiet", s], timeout=2)
+                if check.returncode == 0:
+                    result = subprocess.run(prefix + ["stop", s], capture_output=True, text=True, timeout=5)
+                    if result.returncode == 0:
+                        stopped_count += 1
+                    else:
+                        stop_errors.append((result.stderr or result.stdout or s).strip().splitlines()[-1])
+            except subprocess.TimeoutExpired:
+                stop_errors.append(f"Timed out stopping {s}")
 
     # 3. Discover active AI server PIDs using the same safe scanner logic
     safe_pids = set()
@@ -619,6 +571,17 @@ def run_command_safely(cmd_str, label=None):
     return True
 
 
+def _resolve_dsh_command():
+    preset_path = os.environ.get(
+        "STRATA_PRESET_PATH",
+        os.path.expanduser("~/.config/strata/launch-presets/compact-128k-2.json"),
+    )
+    wrapper = os.path.join(SCRIPT_DIR, "dsh-local-strata")
+    if os.path.isfile(wrapper) and os.access(wrapper, os.X_OK) and os.access(preset_path, os.R_OK):
+        return f"{shlex.quote(wrapper)} web"
+    return "dsh web"
+
+
 def start_engine(engine_name, force=False):
     custom_presets = load_custom_presets()
     for cp in custom_presets:
@@ -639,7 +602,7 @@ def start_engine(engine_name, force=False):
         "llama-server": ("Llama Server", "systemctl --user start llama-server.service"),
         "qwen4-server": ("Qwen4 Server", "systemctl --user start qwen4-server.service"),
         "llama-router": ("Llama Router", "systemctl --user start llama-router.service"),
-        "dsh": ("DeepSeek", "dsh web"),
+        "dsh": ("DeepSeek", _resolve_dsh_command()),
         "ollama": ("Ollama", "ollama serve"),
         "strata": ("Strata", "strata launch"),
         "voicestudio": ("VoiceStudio", "systemctl --user start voicestudio.service"),
@@ -680,34 +643,14 @@ def copy_to_clipboard(text):
 
 
 def record_event(kind, message, detail=""):
-    os.makedirs(CONFIG_DIR, mode=0o700, exist_ok=True)
-    events = []
-    try:
-        with open(EVENTS_FILE, "r", encoding="utf-8") as f:
-            loaded = json.load(f)
-        if isinstance(loaded, list):
-            events = loaded
-    except (OSError, ValueError, TypeError):
-        pass
-    events.append({
-        "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "kind": str(kind)[:24],
-        "message": str(message)[:180],
-        "detail": str(detail)[:240],
-    })
-    tmp_path = f"{EVENTS_FILE}.tmp.{os.getpid()}"
-    with open(tmp_path, "w", encoding="utf-8") as f:
-        json.dump(events[-MAX_EVENTS:], f, ensure_ascii=False)
-    os.chmod(tmp_path, 0o600)
-    os.replace(tmp_path, EVENTS_FILE)
+    _load_state_module().record_event(kind, message, detail, events_file=EVENTS_FILE)
 
 
 def build_diagnostics():
-    sampler_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ai-sampler.py")
-    result = subprocess.run([sys.executable, sampler_path], capture_output=True, text=True, timeout=8)
+    sampler = _load_sampler_module()
     try:
-        snapshot = json.loads(result.stdout)
-    except (ValueError, TypeError):
+        snapshot = sampler.collect_snapshot()
+    except Exception:
         snapshot = {"sampler_error": "Could not read sampler output"}
     servers = []
     for server in snapshot.get("servers", []):
@@ -720,6 +663,10 @@ def build_diagnostics():
         servers.append(projected)
     safe = {
         "captured_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "status": snapshot.get("status"),
+        "gpu_available": snapshot.get("gpu_available"),
+        "is_warning": snapshot.get("is_warning"),
+        "is_ram_warning": snapshot.get("is_ram_warning"),
         "gpu": {k: snapshot.get(k) for k in ("gpu_name", "gpu_vendor", "gpu_total_mib", "gpu_used_mib", "gpu_free_mib", "gpu_compute_pct")},
         "ram": {k: snapshot.get(k) for k in ("ram_total_mib", "ram_used_mib", "ram_available_mib", "ram_used_pct", "ai_ram_mib")},
         "servers": servers,

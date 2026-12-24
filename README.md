@@ -1,104 +1,136 @@
-# AI Sentinel 🧠
-
-> **The Intelligent Local AI Supervisor & VRAM Sentinel for Omarchy Linux.**  
-> Monitor, orchestrate, and liberate GPU memory across local LLM engines with a single click directly from your desktop bar.
-
-[![Omarchy Plugin](https://img.shields.io/badge/Omarchy-Plugin%20v1-7c3aed?style=flat-square&logo=archlinux)](https://omarchy.org)
-[![Platform: Linux](https://img.shields.io/badge/Platform-Linux%20%2F%20Wayland-blue?style=flat-square&logo=linux)](https://github.com/777Business/Omarchy-AI-Sentinel)
-[![License: MIT](https://img.shields.io/badge/License-MIT-emerald?style=flat-square)](LICENSE)
-[![NVIDIA CUDA](https://img.shields.io/badge/GPU-NVIDIA%20CUDA%20%26%20ROCm-76b900?style=flat-square&logo=nvidia)](https://developer.nvidia.com/cuda-toolkit)
-
----
+<p align="center">
+  <img src="assets/banner.svg" alt="Omarchy AI Sentinel — Local AI supervisor & VRAM telemetry" width="100%" />
+</p>
 
 <p align="center">
-  <img src="preview.png" alt="Omarchy AI Sentinel Interface Preview" width="450" />
+  <a href="https://omarchy.org"><img src="https://img.shields.io/badge/Omarchy-Plugin%20v1-8b5cf6?style=flat-square&logo=archlinux&logoColor=white" alt="Omarchy Plugin v1" /></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/Version-1.5.0-38bdf8?style=flat-square" alt="Version 1.5.0" /></a>
+  <a href="https://github.com/777Business/Omarchy-AI-Sentinel/actions/workflows/tests.yml"><img src="https://img.shields.io/github/actions/workflow/status/777Business/Omarchy-AI-Sentinel/tests.yml?branch=main&style=flat-square&label=Tests" alt="Tests" /></a>
+  <img src="https://img.shields.io/badge/GPU-NVIDIA%20CUDA%20%26%20AMD%20ROCm-10b981?style=flat-square&logo=nvidia&logoColor=white" alt="NVIDIA & AMD ROCm" />
+  <img src="https://img.shields.io/badge/Platform-Linux%20%2F%20Wayland-475569?style=flat-square&logo=linux&logoColor=white" alt="Linux / Wayland" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-0ea5e9?style=flat-square" alt="MIT License" /></a>
+</p>
+
+<p align="center">
+  <a href="#preview">Preview</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#supported-backends">Backends</a> ·
+  <a href="#installation">Install</a> ·
+  <a href="#ipc--keybindings">IPC &amp; Keys</a> ·
+  <a href="#configuration">Config</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#safety--security">Safety</a> ·
+  <a href="#testing">Testing</a>
 </p>
 
 ---
 
-## The Problem
+**AI Sentinel** lives inside your **Omarchy Linux** status bar so local LLM servers never silently hog your GPU memory.
 
-When running modern local AI backends (**llama-server**, **llama-router**, **Ollama**, **vLLM**, or autonomous agent harnesses like **DeepSeek Harness / dsh**), local LLMs often occupy 6 GB to 16+ GB of GPU VRAM silently in the background. 
-
-Leaving an unmanaged model loaded consumes power, throttles system graphics, and causes immediate **CUDA Out-Of-Memory (OOM)** crashes when launching video editors, games, 3D suites, or secondary model tests. 
-
-**AI Sentinel** solves this permanently by integrating directly into your Omarchy status bar:
-- **Know at a glance** exactly which models are loaded and how much VRAM they consume.
-- **Inspect** model names, PIDs, listening ports, CPU %, and systemd service units.
-- **Liberate VRAM instantly** with granular per-server stops or a single **Panic VRAM Release** button.
+Running **llama.cpp**, **Ollama**, **vLLM**, **Strata**, or **DeepSeek Harness** in the background often leaves 6–16+ GB of VRAM pinned—causing power draw, lag, or instant **CUDA OOM** crashes when you launch a game, video editor, or another model. AI Sentinel lets you **see every loaded model**, check **real-time VRAM & RAM pressure**, and **liberate your GPU in one click**.
 
 ---
 
-## ✨ Key Features
+## Preview
 
-### 🔍 Zero-Config Auto-Discovery & Model Introspection
-AI Sentinel runs a non-blocking asynchronous concurrent sampler that continuously inspects active compute processes, networking sockets, local AI APIs, and GPU hardware metrics.
-- **Model Name & Spec Extraction**: Automatically queries Ollama's local API (`/api/ps`), llama-router (`/health`), OpenAI-compatible `/v1/models` endpoints, or command-line flags (`-m`, `--model`, `--hf-repo`, `vllm serve`) to show the friendly model name, parameter size, and quantization level.
-- **Zero-Root Ollama Integration**: Tracks active models running under dedicated system users (`ollama`) and issues clean `keep_alive: 0` API unload commands to instantly liberate VRAM without requiring sudo.
-- **Dynamic Router Support**: Native integration with dynamic LLM proxies and routers (`llama-router`), distinguishing between loaded standby states and active inference sessions.
-- **Universal GPU Fallback**: Catches *any* custom PyTorch, JAX, or CUDA/ROCm process consuming GPU compute memory while filtering out desktop utilities (browsers, video editors, shell).
-
-### 📊 Real-Time VRAM, RAM & Compute Telemetry
-- **NVIDIA & AMD ROCm Support**: Uses `nvidia-smi` (with multi-GPU aggregation) and automatically falls back to Linux DRM/KFD sysfs telemetry on AMD ROCm GPUs.
-- **3-Tier VRAM Breakdown**: Distinguishes between VRAM consumed specifically by AI models, VRAM held by desktop/system processes (compositor, browser), and remaining free headroom, alongside live **Compute %, Temperature (°C), Power Draw (W)**, and per-server **RAM** usage.
-- **System RAM Bar**: Mirrors the VRAM breakdown directly below it with AI, other-system, and free segments, so you can spot memory pressure even on machines without a supported GPU. The AI segment uses anonymous resident memory (`RssAnon`), which reflects real RAM pressure instead of reclaimable mmapped model files.
-- **Model Fit Advisor**: Dynamically calculates and displays what parameter sizes comfortably fit into remaining VRAM (e.g. `⚡ Fits up to ~14B (Q4) / ~8B (Q8)`).
-- **Concurrent Threading**: Parallelizes GPU queries, `ss`, `ps`, and HTTP health probes into a 6-worker pool for snappy telemetry.
-- **Proactive 85% Warning**: The bar pill dynamically transitions to warning mode when VRAM pressure exceeds safe operating thresholds, preventing unexpected OOM kernel kills.
-
-### 🛑 One-Click Lifecycle Management & Systemd Integration
-- **Granular Server Stop & Model Unload**: Terminate individual runaway backends or unload specific Ollama/router models directly from their dedicated card with instant `Stopping...` visual feedback.
-- **Systemd Unit Awareness**: Detects if an AI server is supervised by `systemd` (e.g. `llama-server.service`, `ollama.service`) and stops it through the matching user or system manager, preventing systemd from auto-respawning it behind your back.
-- **Service Scope & Readiness**: Distinguishes user and system units, reports systemd state, and probes local health/model endpoints with short timeouts. Idle Ollama is shown as an online server and can be stopped from its server card.
-- **Service-aware Stop All**: Checks both user and system units before terminating eligible standalone processes; permission failures are surfaced instead of being silently reported as success.
-- **Graceful SIGINT Termination**: Sends clean shutdown signals before falling back to forceful kills, eliminating model unload core dumps.
-
-### 🚨 Instant Panic "Release All VRAM"
-Need to quickly launch a demanding game, render a video timeline in FilmCraft / DaVinci Resolve, or spin up a new agent cluster? Tap **Release All VRAM & Stop AI Servers** to instantly terminate all AI processes, flush Ollama and router models, and liberate GPU memory to pristine desktop baseline.
-
-### 📌 Expanded Quick Start Grid, Active Indicators & Preset Creator
-- Pre-configured responsive launcher grid for **Llama Server**, **DeepSeek**, **Ollama**, **Strata**, **VoiceStudio**, and **vLLM**.
-- **Live Active Preset Badges**: Presets dynamically display green `● ACTIVE` indicators when their engines are running.
-- **In-Panel Preset Creator**: Use the inline `+ Add Preset` builder to save custom launcher commands directly from the UI.
-- **GPU and Context Targets**: Store an optional GPU memory budget and context size with each custom profile. Sentinel warns before launching a profile whose budget exceeds reported free VRAM; a second click confirms the override.
-- **Recent Activity & Diagnostics**: Keeps a bounded local history of service actions and health changes. Copy Diagnostics exports GPU, RAM, server health, profile state, and recent events without command lines or model paths.
-- **1-Click API Copy**: Copy OpenAI-compatible endpoint URLs (`http://localhost:<port>/v1`) directly to your clipboard.
-
-### 🎨 Native Omarchy & Quickshell Integration
-Built with pure Qt Quick / QML following the official Omarchy Quattro design language:
-- Harmonizes with active desktop palette, corner radii, and spacing scales.
-- Supports Omarchy localization (`i18n/en.json`, `i18n/pt-BR.json`) and keyboard shortcuts (`R` to refresh, `Esc` to dismiss form/panel).
-- Exposes full **ShellIpc** remote targets (`open`, `close`, `toggle`, `refresh`).
+<table>
+  <tr>
+    <td width="46%" align="center" valign="top">
+      <img src="assets/preview.png" alt="Omarchy AI Sentinel panel preview" width="380" />
+      <br />
+      <sub><em>AI Sentinel v1.4+ panel screenshot (native Omarchy theme)</em></sub>
+    </td>
+    <td width="54%" valign="top">
+      <h3>What you see at a glance</h3>
+      <ul>
+        <li><strong>Live status banner</strong> — separates server readiness from GPU/RAM pressure (<code>READY</code>, <code>STARTING</code>, <code>DEGRADED</code>, or <code>HIGH MEMORY PRESSURE</code>).</li>
+        <li><strong>3-tier GPU VRAM bar</strong> — breaks down <em>AI models</em> vs <em>desktop/system</em> vs <em>free headroom</em>, with compute %, temperature (°C), and power draw (W).</li>
+        <li><strong>3-tier System RAM bar</strong> — tracks anonymous resident memory (<code>RssAnon</code>) so mmapped model weights don't inflate reported pressure.</li>
+        <li><strong>Model Fit Advisor</strong> — instantly tells you what quantization fits into free VRAM (e.g. <code>~14B (Q4) / ~8B (Q8)</code>).</li>
+        <li><strong>Active server cards</strong> — model name, PID, uptime, port, VRAM, RAM, CPU %, systemd scope, health badge, 1-click API URL copy, and <code>STOP</code> / <code>UNLOAD</code>.</li>
+        <li><strong>Quick Start grid</strong> — launch built-in or custom presets with live active indicators, VRAM budget warnings, and inline editing.</li>
+      </ul>
+      <blockquote>
+        <strong>Tip:</strong> All colors, corner radii, and spacing adapt live to your active Omarchy theme and language (<code>en</code>, <code>pt-BR</code>).
+      </blockquote>
+    </td>
+  </tr>
+</table>
 
 ---
 
-## 🛠️ Supported AI Backends
+## Features
 
-| Engine / Framework | Detection Method | Model Introspection | Service Management |
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h4>🔍 Zero-Config Auto-Discovery</h4>
+      <ul>
+        <li>Parallelized <strong>8-worker async sampler</strong> combining GPU queries, <code>/proc</code>, <code>ss -tlpn</code>, systemd unit checks, and HTTP health probes.</li>
+        <li>Extracts friendly model names from Ollama <code>/api/ps</code>, llama-router <code>/health</code>, OpenAI <code>/v1/models</code>, and CLI flags (<code>-m</code>, <code>--model</code>, <code>--hf-repo</code>, <code>vllm serve</code>, <code>.strata</code>).</li>
+        <li>Detects <strong>systemd-wrapped servers</strong> (e.g. <code>llama-server.service</code> launching a Python router) and collapses deeply nested child worker trees into one clean card.</li>
+        <li>Universal GPU compute fallback catches custom PyTorch/JAX/CUDA/ROCm processes while filtering out desktop apps and inspection tools.</li>
+      </ul>
+    </td>
+    <td width="50%" valign="top">
+      <h4>📊 Real-Time VRAM, RAM &amp; Compute</h4>
+      <ul>
+        <li><strong>NVIDIA CUDA</strong> (multi-GPU aggregation via <code>nvidia-smi</code>) and automatic <strong>AMD ROCm</strong> fallback via Linux DRM/KFD sysfs.</li>
+        <li>Segmented <strong>GPU VRAM</strong> &amp; <strong>System RAM</strong> bars with smooth <code>OutCubic</code> animations respecting Omarchy's motion toggle.</li>
+        <li>Proactive pressure alerts (<strong>85% VRAM</strong> / <strong>90% RAM</strong>) illuminate the bar status dot and panel banner before OOM kills hit.</li>
+        <li>Compact JSON stdout with lazy <code>RssAnon</code> reads keeps background polling fast and lightweight (~110 ms/poll).</li>
+      </ul>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h4>🛑 Safe Lifecycle &amp; Panic Release</h4>
+      <ul>
+        <li><strong>Zero-root Ollama</strong> integration unloads specific models cleanly via <code>keep_alive: 0</code> without requiring <code>sudo</code>.</li>
+        <li><strong>Systemd-aware stops</strong> target the matching user or system unit so services don't auto-respawn behind your back.</li>
+        <li>Graceful <code>SIGTERM</code> before <code>SIGKILL</code> fallback, with permission errors surfaced clearly instead of silently swallowed.</li>
+        <li>One-click <strong>Release All VRAM &amp; Stop AI Servers</strong> clears active engines and restores desktop baseline headroom.</li>
+      </ul>
+    </td>
+    <td width="50%" valign="top">
+      <h4>📌 Presets, Diagnostics &amp; Shell UX</h4>
+      <ul>
+        <li>Built-in Quick Start grid for <strong>Llama Server</strong>, <strong>Qwen4 Server</strong>, <strong>DeepSeek</strong>, <strong>Ollama</strong>, <strong>Strata</strong>, <strong>VoiceStudio</strong>, and <strong>vLLM</strong>.</li>
+        <li>Inline <strong>+ Add Preset</strong> builder with optional <strong>GPU budget (MiB)</strong> and <strong>context size</strong>; warns before launching over free VRAM.</li>
+        <li>One-click <strong>Copy endpoint URL</strong> (with <code>✓ Copied</code> feedback) and <strong>Copy sanitized diagnostics</strong> (no command lines or model paths).</li>
+        <li>Full keyboard navigation (<code>R</code> refresh, <code>Esc</code> close, <code>Tab</code> between form fields &amp; neighboring panels) and bounded activity log.</li>
+      </ul>
+    </td>
+  </tr>
+</table>
+
+---
+
+## Supported Backends
+
+| Engine / Framework | Detection | Model Introspection | Lifecycle Control |
 | :--- | :--- | :--- | :--- |
-| **llama-server / llama.cpp** | Binary & Process Name | Path / Name Parsing | Process Group / Systemd |
-| **llama-router** | Port 11435 & Health API | Dynamic On-Demand / Loaded | `systemctl --user` |
-| **Ollama** | CLI / Service (`ollama serve`) | Active Loaded Model API | `systemctl` / Process |
-| **vLLM** | Python module / CLI `--model` | Hugging Face ID / Path | Process Group |
-| **Strata Engine** | Native process invocation | Weight filename | Process Group |
-| **KoboldCPP** | Executable pattern | Weight filename | Process Group |
-| **Text Generation Inference (TGI)** | Process arguments | Model repository ID | Container / Process |
-| **LM Studio / LocalAI / TabbyAPI** | Binary signature | Active session | Process Group |
-| **Generic PyTorch / CUDA Compute** | GPU memory heuristic | Process commandline | PID Termination |
+| **llama-server / llama.cpp** | Binary, process, or systemd unit | CLI flags &amp; `/v1/models` | Systemd / PID |
+| **llama-router** | Port `11435` &amp; `/health` API | Active / dynamic loaded state | `/unload` + systemd |
+| **Ollama** | `/api/ps` &amp; daemon detection | Tag, parameter size &amp; quant | `keep_alive: 0` / systemd |
+| **vLLM** | Module / `vllm serve` CLI | Hugging Face repo ID / path | Process tree |
+| **Strata Engine** | Native &amp; nested launcher rollup | `.strata` weight name | Process tree |
+| **DeepSeek Harness (dsh)** | Boundary-matched binary + `/` auth | Readiness on token-protected `/` | Process / local wrapper |
+| **KoboldCPP / TabbyAPI / LocalAI** | Binary pattern | Weight filename / API | Process tree |
+| **TGI / Aphrodite / LM Studio** | Process signature | Repository ID / session | Process tree |
+| **Generic PyTorch / CUDA / ROCm** | GPU compute memory heuristic | Command-line / API probe | Safe PID stop |
 
 ---
 
-## 📥 Installation
+## Installation
 
-### Method 1: Using the Omarchy Plugin CLI (Recommended)
-Add and enable the plugin directly in your Omarchy environment:
+### Recommended: Omarchy Plugin CLI
 
 ```bash
 omarchy plugin add https://github.com/777Business/Omarchy-AI-Sentinel.git --enable --section right
 ```
 
-### Method 2: Manual Git Clone
-Clone directly into your Omarchy plugins directory:
+### Manual Clone
 
 ```bash
 cd ~/.config/omarchy/plugins
@@ -107,106 +139,56 @@ omarchy plugin enable omarchy-ai-sentinel --section right
 omarchy restart shell
 ```
 
+### Updating & Removal
+
+```bash
+# Update
+cd ~/.config/omarchy/plugins/Omarchy-AI-Sentinel && git pull
+omarchy-shell shell reloadPlugins
+
+# Disable temporarily
+omarchy plugin disable omarchy-ai-sentinel
+
+# Remove permanently
+omarchy plugin remove omarchy-ai-sentinel --yes
+```
+
 ---
 
-## 🎮 Desktop Keybinding & IPC Control
+## IPC & Keybindings
 
-AI Sentinel exposes native `ShellIpc` bindings. You can bind a keyboard shortcut in Hyprland to toggle the panel on demand:
+AI Sentinel registers native `ShellIpc` targets (`toggle`, `open`, `close`, `show`, `hide`, `refresh`).
 
-Add to your `~/.config/hypr/hyprland.conf`:
+Add a shortcut to `~/.config/hypr/hyprland.conf`:
+
 ```ini
-# Toggle AI Sentinel overlay
+# Toggle AI Sentinel panel
 bind = $mainMod, A, exec, quickshell ipc -p ~/.local/share/omarchy-quattro/shell/shell.qml call omarchy-ai-sentinel toggle
 ```
 
-Available IPC endpoints:
+Or invoke directly from a terminal/script:
+
 ```bash
-# Toggle the flyout panel
 quickshell ipc -p ~/.local/share/omarchy-quattro/shell/shell.qml call omarchy-ai-sentinel toggle
-
-# Open panel
 quickshell ipc -p ~/.local/share/omarchy-quattro/shell/shell.qml call omarchy-ai-sentinel open
-
-# Close panel
 quickshell ipc -p ~/.local/share/omarchy-quattro/shell/shell.qml call omarchy-ai-sentinel close
-
-# Force refresh hardware and process telemetry
 quickshell ipc -p ~/.local/share/omarchy-quattro/shell/shell.qml call omarchy-ai-sentinel refresh
 ```
 
 ---
 
-## ⚙️ Architecture & Dataflow
+## Configuration
 
-```mermaid
-flowchart TD
-    subgraph GPU["NVIDIA GPU Hardware"]
-        NV["nvidia-smi"]
-    end
+### Bar Widget Setting
 
-    subgraph OS["Linux OS & Systemd"]
-        PROC["/proc filesystem"]
-        SS["ss (Listening Ports)"]
-        SYS["systemd user units"]
-    end
+In `~/.config/omarchy/shell.json` under your `bar` entry for `omarchy-ai-sentinel`:
 
-    subgraph Sentinel["Omarchy AI Sentinel"]
-        SAMPLER["scripts/ai-sampler.py"]
-        CTL["scripts/ai-ctl.py"]
-        BAR["BarWidget.qml (Top Pill)"]
-        PANEL["Panel.qml (Control Card)"]
-    end
+- `"showVramInBar": true` — displays live AI VRAM usage (or GPU used VRAM when idle) beside the bar icon.
 
-    subgraph AI["Active AI Backends"]
-        LLAMA["llama-server"]
-        ROUTER["llama-router.py"]
-        OLLAMA["ollama"]
-        VLLM["vLLM / PyTorch"]
-    end
+### Custom Launch Presets
 
-    NV -->|VRAM & Compute %| SAMPLER
-    PROC -->|PID, PPID, CPU, RSS| SAMPLER
-    SS -->|Open Ports: 11434, 11435, ...| SAMPLER
-    ROUTER -.->|HTTP /health Query| SAMPLER
+Managed from the in-panel **+ Add Preset** form or stored at `~/.config/omarchy-ai-sentinel/custom_presets.json`:
 
-    SAMPLER -->|JSON Payload| BAR
-    BAR -->|Data Binding| PANEL
-
-    PANEL -->|Stop / Start / Panic Release| CTL
-    CTL -->|systemctl --user stop| SYS
-    CTL -->|SIGINT / SIGKILL| AI
-```
-
----
-
-## 📁 Repository Structure
-
-```
-Omarchy-AI-Sentinel/
-├── BarWidget.qml           # Omarchy bar widget, status dot, and background sampler process
-├── Panel.qml               # Floating flyout control panel with VRAM gauge and server list
-├── manifest.json           # Omarchy Plugin Schema v1 manifest
-├── preview.png             # High-resolution screenshot preview
-├── i18n/                   # Localization catalogs (en.json, pt-BR.json)
-├── scripts/
-│   ├── ai-sampler.py       # Asynchronous telemetry & process inspector
-│   ├── ai-ctl.py           # Action dispatcher for starting/stopping servers & presets
-│   └── sentinel_state.py   # Bounded event history and health-transition store
-├── tests/
-│   └── test_ai_sentinel.py # Unit tests for telemetry, presets, and safety checks
-└── README.md               # Documentation
-```
-
----
-
-## 🔧 Configuration & Custom Presets
-
-User custom presets are persisted in standard JSON format at:
-```
-~/.config/omarchy-ai-sentinel/custom_presets.json
-```
-
-Example configuration:
 ```json
 {
   "presets": [
@@ -222,44 +204,86 @@ Example configuration:
 }
 ```
 
-The optional `gpu_budget_mib` and `context_size` fields can also be set in the in-panel preset form. Event and health transition history is stored in `~/.config/omarchy-ai-sentinel/events.json` and is limited to the latest 100 entries.
+### Environment Variables
 
-Optional bar widget setting in `~/.config/omarchy/shell.json` (`bar` layout entry):
-- `"showVramInBar": true` — displays live AI/GPU VRAM usage next to the bar icon.
+| Variable | Purpose | Default |
+| :--- | :--- | :--- |
+| `OLLAMA_HOST` | Ollama API base URL | `http://127.0.0.1:11434` |
+| `LLAMA_ROUTER_PORT` | Dynamic llama-router health/unload port (1–65535) | `11435` |
+| `STRATA_PRESET_PATH` | Optional Strata preset used by `scripts/dsh-local-strata` | `~/.config/strata/launch-presets/compact-128k-2.json` |
 
 ---
 
-## 🗑️ Removal & Disabling
+## Architecture
 
-```bash
-# Temporarily disable without removing
-omarchy plugin disable omarchy-ai-sentinel
+<p align="center">
+  <img src="assets/architecture.svg" alt="AI Sentinel Architecture and Dataflow" width="100%" />
+</p>
 
-# Permanently remove
-omarchy plugin remove omarchy-ai-sentinel --yes
+### Repository Layout
+
+```text
+Omarchy-AI-Sentinel/
+├── BarWidget.qml                # Bar icon, pressure dot, tooltip sanitizer, poll timer & IPC
+├── Panel.qml                    # Flyout panel with SegmentedMeter, server cards & preset builder
+├── manifest.json                # Omarchy Plugin Schema v1 manifest
+├── assets/
+│   ├── logo.svg / logo.png      # Brand emblem (256px vector & 512px PNG)
+│   ├── banner.svg               # README hero banner
+│   ├── architecture.svg         # System architecture diagram
+│   ├── social-preview.svg/.png  # 1280×640 GitHub OpenGraph preview
+│   └── preview.png              # Application UI screenshot
+├── i18n/
+│   ├── en.json                  # English localization catalog
+│   └── pt-BR.json               # Brazilian Portuguese localization catalog
+├── scripts/
+│   ├── sentinel_state.py        # Shared config, systemd allowlist, formatters & atomic event store
+│   ├── ai-sampler.py            # Async 8-worker telemetry & process scanner (--pretty optional)
+│   ├── ai-ctl.py                # Safe action dispatcher & in-process diagnostics builder
+│   └── dsh-local-strata         # Optional Strata API key wrapper for DeepSeek Harness
+├── tests/
+│   └── test_ai_sentinel.py      # 27 stdlib unit & QML safety regression tests
+├── .github/workflows/tests.yml  # GitHub Actions CI matrix (Python 3.12 / 3.13)
+├── CHANGELOG.md                 # Release history
+├── CONTRIBUTING.md              # Contributor & backend integration guide
+└── LICENSE                      # MIT License
 ```
 
 ---
 
-## 🧪 Testing
+## Safety & Security
 
-Run the unit suite from the repository root (standard library only, no extra dependencies):
+Because AI Sentinel can start and stop background processes, it enforces strict guardrails by default:
+
+- **No `shell=True` / no `os.killpg()`** — commands are tokenized with `shlex.split` and signals target only verified PIDs and their direct children.
+- **Protected system process list** — refuses to signal compositors, shells, browsers, editors, portals, audio daemons, init, itself, or processes owned by another UID.
+- **Allowlisted systemd units** — only stops recognized AI unit prefixes and blocks desktop/session unit keywords.
+- **Plain-text QML rendering** — every plugin-owned `Text` element explicitly sets `textFormat: Text.PlainText`, and dynamic bar tooltips pass through `neutralizeMarkup()`.
+- **Secret redaction** — API keys, bearer tokens, HF tokens, and URL credentials are masked before display, and diagnostic exports omit command lines and model paths.
+- **Private atomic state** — history (`events.json`, capped at 100 entries), health transitions, and custom presets are written atomically with `0600` permissions.
+
+---
+
+## Testing
+
+Run the full suite (standard library only, completely isolated from `~/.config/omarchy-ai-sentinel`):
 
 ```bash
 python3 -m unittest discover -s tests -v
 ```
 
-Tests are isolated from your real configuration: the state store is replaced with a no-op and preset/event paths are redirected to temporary directories.
+Validate the Omarchy plugin manifest and inspect a pretty-printed telemetry snapshot:
+
+```bash
+omarchy plugin validate .
+python3 scripts/ai-sampler.py --pretty
+```
 
 ---
 
-## 🤝 Contributing
+## Contributing & License
 
-Contributions, bug reports, and pull requests are welcome! If you use an AI engine not currently recognized by default, feel free to submit an issue or open a PR extending `scripts/ai-sampler.py`.
-
----
-
-## 📄 License
+Contributions, bug reports, and new backend detectors are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).
 
 Distributed under the **MIT License**. See [LICENSE](LICENSE) for details.  
-Crafted with ❤️ for the **Omarchy Linux** ecosystem.
+<p align="center"><sub>Built with ❤️ for the <strong>Omarchy Linux</strong> ecosystem</sub></p>

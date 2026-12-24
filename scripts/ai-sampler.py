@@ -6,6 +6,7 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -13,16 +14,25 @@ from concurrent.futures import ThreadPoolExecutor
 CONFIG_DIR = os.path.expanduser("~/.config/omarchy-ai-sentinel")
 CUSTOM_PRESETS_FILE = os.path.join(CONFIG_DIR, "custom_presets.json")
 RAM_WARNING_PCT = 90
+VRAM_WARNING_PCT = 85
 _STATE_MODULE = None
+_SHARED_MODULE = None
+
+
+def _load_shared():
+    global _SHARED_MODULE
+    if _SHARED_MODULE is None:
+        state_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sentinel_state.py")
+        spec = importlib.util.spec_from_file_location("sentinel_state", state_path)
+        _SHARED_MODULE = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(_SHARED_MODULE)
+    return _SHARED_MODULE
 
 
 def state_store():
     global _STATE_MODULE
     if _STATE_MODULE is None:
-        state_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sentinel_state.py")
-        spec = importlib.util.spec_from_file_location("sentinel_state", state_path)
-        _STATE_MODULE = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(_STATE_MODULE)
+        _STATE_MODULE = _load_shared()
     return _STATE_MODULE
 
 SENSITIVE_FLAGS = {
@@ -38,39 +48,7 @@ _URL_CREDENTIALS_RE = re.compile(r"(?i)(\bhttps?://)[^/\s:@]+:[^/\s@]+@")
 
 
 def load_custom_presets():
-    if not os.path.exists(CUSTOM_PRESETS_FILE):
-        return []
-    try:
-        with open(CUSTOM_PRESETS_FILE, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        if isinstance(data, list):
-            items = data
-        elif isinstance(data, dict):
-            items = data.get("presets", [])
-        else:
-            return []
-        if not isinstance(items, list):
-            return []
-        valid = []
-        for item in items:
-            if not isinstance(item, dict):
-                continue
-            pid = str(item.get("id", "")).strip()
-            name = str(item.get("name", "")).strip()
-            cmd = str(item.get("cmd", "")).strip()
-            pattern = str(item.get("pattern", "")).strip()
-            if pid and name and cmd:
-                valid.append({
-                    "id": pid,
-                    "name": name,
-                    "pattern": pattern or pid,
-                    "cmd": cmd,
-                    "gpu_budget_mib": max(0, _parse_int(item.get("gpu_budget_mib"), 0)),
-                    "context_size": max(0, _parse_int(item.get("context_size"), 0)),
-                })
-        return valid
-    except Exception:
-        return []
+    return _load_shared().load_custom_presets(CUSTOM_PRESETS_FILE)
 
 
 def shorten_gpu_name(name):
@@ -260,7 +238,7 @@ def fetch_ram_summary():
 
 
 def _format_mib(mib):
-    return f"{mib / 1024:.1f} GB" if mib >= 1024 else f"{mib} MB"
+    return _load_shared().format_mib(mib)
 
 
 def build_ram_metrics(total_mib, available_mib, ai_ram_mib):
@@ -426,14 +404,16 @@ def fetch_processes():
                 first_tok = args.split(None, 1)[0]
                 fallback_comm = os.path.basename(first_tok.strip("[]"))[:15]
                 comm = _read_proc_comm(pid, fallback=fallback_comm)
-                anon_kib = _read_proc_anon_rss_kib(pid)
+                # RssAnon is loaded lazily for matched AI candidates and their
+                # GPU-holding descendants to avoid opening /proc/<pid>/status
+                # for hundreds of unrelated desktop processes on every poll.
                 procs[pid] = {
                     "pid": pid,
                     "ppid": ppid,
                     "cpu": cpu,
                     "mem": mem,
                     "rss_mib": round(rss_kib / 1024),
-                    "anon_rss_mib": round((anon_kib if anon_kib is not None else rss_kib) / 1024),
+                    "anon_rss_mib": None,
                     "uptime": etime,
                     "user": user,
                     "comm": comm,
@@ -446,16 +426,22 @@ def fetch_processes():
     return procs
 
 
+def _resolve_anon_rss_mib(p_info):
+    anon = p_info.get("anon_rss_mib")
+    if isinstance(anon, (int, float)):
+        return int(anon)
+    pid = p_info.get("pid")
+    if isinstance(pid, int):
+        anon_kib = _read_proc_anon_rss_kib(pid)
+        if anon_kib is not None:
+            mib = round(anon_kib / 1024)
+            p_info["anon_rss_mib"] = mib
+            return mib
+    return int(p_info.get("rss_mib", 0) or 0)
+
+
 def get_ollama_base_url():
-    host = os.environ.get("OLLAMA_HOST", "").strip()
-    if not host:
-        return "http://127.0.0.1:11434"
-    if not host.startswith(("http://", "https://")):
-        host = f"http://{host}"
-    host = host.replace("://0.0.0.0", "://127.0.0.1").replace("://[::]", "://127.0.0.1")
-    if not re.search(r":\d+$", host.rstrip("/")):
-        host = f"{host.rstrip('/')}:11434"
-    return host.rstrip("/")
+    return _load_shared().get_ollama_base_url()
 
 
 def fetch_ollama_status():
@@ -468,7 +454,7 @@ def fetch_ollama_status():
 
 
 def fetch_llama_router_status():
-    port = os.environ.get("LLAMA_ROUTER_PORT", "11435").strip() or "11435"
+    port = _load_shared().get_llama_router_port()
     try:
         req = urllib.request.Request(f"http://127.0.0.1:{port}/health")
         with urllib.request.urlopen(req, timeout=0.08) as resp:
@@ -500,9 +486,9 @@ def _clean_model_token(token):
         return ""
     token = token.strip()
     # Keep HF repo IDs like "Qwen/Qwen2.5-7B-Instruct" intact unless it's a filesystem path
-    if "/" in token and (token.startswith(("/", "./", "../", "~")) or re.search(r"\.(?:gguf|bin|safetensors)$", token, re.I)):
+    if "/" in token and (token.startswith(("/", "./", "../", "~")) or re.search(r"\.(?:gguf|bin|safetensors|strata)$", token, re.I)):
         token = os.path.basename(token)
-    return re.sub(r"\.(?:gguf|bin|safetensors)$", "", token, flags=re.I)
+    return re.sub(r"\.(?:gguf|bin|safetensors|strata)$", "", token, flags=re.I)
 
 
 def extract_model_name(args_str, comm="", port=None, router_status=None):
@@ -519,6 +505,10 @@ def extract_model_name(args_str, comm="", port=None, router_status=None):
     for idx, tok in enumerate(tokens):
         for flag in ("-m", "--model", "--hf-repo", "-hf", "--alias", "--pack", "--native"):
             if tok == flag and idx + 1 < len(tokens):
+                # Python's `-m module` selects a module, not a model. The
+                # actual Strata model is exposed by its nested engine child.
+                if flag == "-m" and comm.lower().startswith("python"):
+                    continue
                 cleaned = _clean_model_token(tokens[idx + 1])
                 if cleaned:
                     return cleaned
@@ -536,7 +526,7 @@ def extract_model_name(args_str, comm="", port=None, router_status=None):
 
     # Regex fallback for partial/unusual lines
     m = re.search(r"(?:-m|--model|--hf-repo|-hf|--alias)\s+([^\s]+)", args_str)
-    if m:
+    if m and not (comm.lower().startswith("python") and m.group(0).startswith("-m ")):
         return _clean_model_token(m.group(1))
 
     return "Default Model"
@@ -579,42 +569,7 @@ def sanitize_cmd_str(cmd_str):
 
 
 def get_systemd_service(pid):
-    if not isinstance(pid, int):
-        return None
-    FORBIDDEN_UNITS = (
-        "wayland", "hyprland", "desktop", "session", "quickshell",
-        "user@", "app.slice", "app-", "systemd", "dbus", "xdg",
-        "portal", "fcitx", "gnome", "pipewire", "wireplumber",
-        "pulseaudio", "polkit", "graphical"
-    )
-    ALLOWED_AI_SERVICE_PREFIXES = (
-        "llama", "qwen4-server", "ollama", "strata", "voicestudio", "voxtype",
-        "vllm", "koboldcpp", "tgi", "text-generation", "lmstudio",
-        "localai", "tabbyapi", "aphrodite"
-    )
-    try:
-        with open(f"/proc/{pid}/cgroup", "r", encoding="utf-8", errors="replace") as f:
-            content = f.read()
-        user_pattern = r"(?:^|/)user@\d+\.service/(?:.*/)?([^/\s]+\.service)"
-        system_pattern = r"(?:^|/)system\.slice/(?:.*/)?([^/\s]+\.service)"
-        for line in content.splitlines():
-            m = re.search(user_pattern, line)
-            if m:
-                unit = m.group(1).lower()
-                if any(f in unit for f in FORBIDDEN_UNITS):
-                    continue
-                if any(unit.startswith(p) for p in ALLOWED_AI_SERVICE_PREFIXES):
-                    return {"unit": m.group(1), "scope": "user"}
-            m = re.search(system_pattern, line)
-            if m:
-                unit = m.group(1).lower()
-                if any(f in unit for f in FORBIDDEN_UNITS):
-                    continue
-                if any(unit.startswith(p) for p in ALLOWED_AI_SERVICE_PREFIXES):
-                    return {"unit": m.group(1), "scope": "system"}
-    except Exception:
-        pass
-    return None
+    return _load_shared().get_systemd_service(pid)
 
 
 def is_systemd_service(pid):
@@ -625,22 +580,52 @@ def is_systemd_service(pid):
 def systemd_unit_state(unit, scope="user"):
     if not unit:
         return "unknown"
-    prefix = ["systemctl"] + (["--user"] if scope == "user" else [])
-    try:
-        result = subprocess.run(
-            prefix + ["show", unit, "--property=ActiveState", "--value"],
-            capture_output=True, text=True, timeout=0.35,
-        )
-        state = result.stdout.strip().splitlines()[0].lower() if result.stdout.strip() else "unknown"
-        return state if state in ("active", "inactive", "failed", "activating", "deactivating", "reloading") else "unknown"
-    except Exception:
-        return "unknown"
+    return fetch_systemd_unit_states([(unit, scope)]).get((unit, scope), "unknown")
+
+
+def fetch_systemd_unit_states(units_with_scope):
+    """Fetch ActiveState for multiple (unit, scope) pairs in minimal systemctl calls."""
+    states = {}
+    by_scope = {}
+    for unit, scope in units_with_scope:
+        if unit:
+            by_scope.setdefault(scope or "user", []).append(unit)
+
+    valid_states = ("active", "inactive", "failed", "activating", "deactivating", "reloading")
+    for scope, units in by_scope.items():
+        prefix = ["systemctl"] + (["--user"] if scope == "user" else [])
+        try:
+            result = subprocess.run(
+                prefix + ["show"] + units + ["--property=Id,ActiveState"],
+                capture_output=True, text=True, timeout=0.6,
+            )
+            current_id = None
+            current_state = "unknown"
+            for line in (result.stdout + "\n").splitlines():
+                line = line.strip()
+                if not line:
+                    if current_id:
+                        states[(current_id, scope)] = current_state if current_state in valid_states else "unknown"
+                    current_id = None
+                    current_state = "unknown"
+                    continue
+                if line.startswith("Id="):
+                    current_id = line.split("=", 1)[1].strip()
+                elif line.startswith("ActiveState="):
+                    current_state = line.split("=", 1)[1].strip().lower()
+        except Exception:
+            continue
+    return states
 
 
 def probe_server_health(port, engine=""):
     if not isinstance(port, int) or port <= 0:
         return "unknown", "No local API port detected"
     paths = ["/health", "/healthz", "/v1/models"]
+    if engine == "dsh":
+        # DSH's web server protects its root with a browser token, so a 401
+        # from `/` is a successful listener/readiness response.
+        paths.insert(0, "/")
     if engine == "ollama":
         paths.insert(0, "/api/tags")
     for path in paths:
@@ -650,8 +635,11 @@ def probe_server_health(port, engine=""):
                 if 200 <= response.status < 300:
                     return "ready", f"Responding at {path}"
         except urllib.error.HTTPError as error:
-            if error.code in (401, 403):
-                return "ready", f"API responds at {path} (authentication required)"
+            try:
+                if error.code in (401, 403):
+                    return "ready", f"API responds at {path} (authentication required)"
+            finally:
+                error.close()
         except Exception:
             continue
     return "starting", "Process is listening; API has not passed a health check"
@@ -812,7 +800,7 @@ def scan_ai_processes(gpu_apps, listening_ports, all_procs, custom_presets, rout
                 "port": 11434,
                 "vram_mib": vram_mib,
                 "rss_mib": proc_info.get("rss_mib", 0),
-                "anon_ram_mib": proc_info.get("anon_rss_mib", 0),
+                "anon_ram_mib": _resolve_anon_rss_mib(proc_info) if proc_info else 0,
                 "cpu_pct": proc_info.get("cpu", 0.0),
                 "mem_pct": proc_info.get("mem", 0.0),
                 "uptime": proc_info.get("uptime", ""),
@@ -861,6 +849,12 @@ def scan_ai_processes(gpu_apps, listening_ports, all_procs, custom_presets, rout
             "pin_pattern": "ollama",
         }
 
+    non_server_comms = {
+        "grep", "rg", "egrep", "fgrep", "systemctl", "journalctl", "pgrep",
+        "pkill", "ps", "top", "htop", "btop", "cat", "less", "tail", "head",
+        "watch", "strace", "git", "nano", "vim", "nvim",
+    }
+
     # Step 2: Ingest general OS processes
     for pid, p in all_procs.items():
         if pid in ollama_accounted_pids:
@@ -872,7 +866,7 @@ def scan_ai_processes(gpu_apps, listening_ports, all_procs, custom_presets, rout
         args_lower = args.lower()
         argv0_base = os.path.basename(args.split(None, 1)[0]).lower() if args else comm_lower
 
-        if "ai-sampler.py" in args or "ai-ctl.py" in args or "grep" in comm_lower or "--type=" in args:
+        if "ai-sampler.py" in args or "ai-ctl.py" in args or comm_lower in non_server_comms or "--type=" in args:
             continue
 
         if any(w in args_lower for w in ["compile_worker", "subproc_pool", "--multiprocessing-fork", "resource_tracker"]):
@@ -891,6 +885,19 @@ def scan_ai_processes(gpu_apps, listening_ports, all_procs, custom_presets, rout
                 is_saved = True
                 break
 
+        # Also match processes supervised by an allowed AI systemd unit
+        # (e.g., llama-server.service wrapping a custom Python router script).
+        svc = None
+        if not matched_engine and (pid in gpu_apps or pid in listening_ports):
+            svc = get_systemd_service(pid)
+            if svc:
+                unit_stem = re.sub(r"\.service$", "", svc["unit"], flags=re.I)
+                unit_low = unit_stem.lower()
+                if not unit_low.startswith("ollama"):
+                    matched_engine = unit_low
+                    friendly_name = unit_stem.replace("-", " ").title()
+                    is_saved = True
+
         # Universal fallback: any process holding GPU compute memory that isn't a desktop app
         if not matched_engine and pid in gpu_apps and comm_lower not in ignore_comm:
             matched_engine = "detected-gpu"
@@ -905,7 +912,8 @@ def scan_ai_processes(gpu_apps, listening_ports, all_procs, custom_presets, rout
 
             port = pick_primary_port(listening_ports.get(pid, []))
             model = extract_model_name(args, comm, port, router_status)
-            svc = get_systemd_service(pid)
+            if svc is None:
+                svc = get_systemd_service(pid)
             service_unit = svc.get("unit") if svc else None
             cmd_full = get_process_cmd(pid, fallback=args)
             pin_id, pin_name, pin_pattern = derive_pin_info(comm, args, friendly_name)
@@ -920,7 +928,7 @@ def scan_ai_processes(gpu_apps, listening_ports, all_procs, custom_presets, rout
                 "port": port if port else "-",
                 "vram_mib": vram_mib,
                 "rss_mib": p.get("rss_mib", 0),
-                "anon_ram_mib": p.get("anon_rss_mib", 0),
+                "anon_ram_mib": _resolve_anon_rss_mib(p),
                 "cpu_pct": p["cpu"],
                 "mem_pct": p["mem"],
                 "uptime": p.get("uptime", ""),
@@ -941,13 +949,18 @@ def scan_ai_processes(gpu_apps, listening_ports, all_procs, custom_presets, rout
         if not isinstance(p_id, int):
             return None
         curr = all_procs.get(p_id, {}).get("ppid")
+        highest_candidate = None
         seen = set()
         while curr and curr > 1 and curr not in seen:
             seen.add(curr)
             if curr in candidates:
-                return curr
+                # A Strata launch can contain several detected Python
+                # candidates (launcher -> runtime -> API server). Keep
+                # walking so the deepest child is rolled into the actual
+                # top-level engine card instead of an intermediate wrapper.
+                highest_candidate = curr
             curr = all_procs.get(curr, {}).get("ppid")
-        return None
+        return highest_candidate
 
     roots = {}
     for key, cand in candidates.items():
@@ -969,6 +982,7 @@ def scan_ai_processes(gpu_apps, listening_ports, all_procs, custom_presets, rout
                 parent["model"] = cand["model"]
             if not parent["service_unit"] and cand["service_unit"]:
                 parent["service_unit"] = cand["service_unit"]
+                parent["service_scope"] = cand.get("service_scope", "")
         else:
             roots[cand["pid"]] = cand
 
@@ -982,12 +996,13 @@ def scan_ai_processes(gpu_apps, listening_ports, all_procs, custom_presets, rout
                 if curr in roots:
                     roots[curr]["vram_mib"] += gpu_apps[p_id]
                     roots[curr]["rss_mib"] += p_info.get("rss_mib", 0)
-                    roots[curr]["anon_ram_mib"] = roots[curr].get("anon_ram_mib", 0) + p_info.get("anon_rss_mib", 0)
+                    roots[curr]["anon_ram_mib"] = roots[curr].get("anon_ram_mib", 0) + _resolve_anon_rss_mib(p_info)
                     roots[curr]["cpu_pct"] = round(roots[curr]["cpu_pct"] + p_info["cpu"], 1)
                     break
                 curr = all_procs.get(curr, {}).get("ppid")
 
     # Step 5: Probe /v1/models only for active servers with an open port and generic model name
+    probed_ready = set()
     probe_targets = [
         s for s in roots.values()
         if s["model"] == "Default Model" and isinstance(s.get("port"), int)
@@ -1000,16 +1015,37 @@ def scan_ai_processes(gpu_apps, listening_ports, all_procs, custom_presets, rout
                     probed = fut.result()
                     if probed:
                         srv["model"] = probed
+                        probed_ready.add(id(srv))
                 except Exception:
                     pass
 
-    # Step 6: Format display representation
+    # Step 6: Run health checks in parallel (skip redundant probes) and format display fields
+    health_targets = []
     for s in roots.values():
-        s["health_status"], s["health_detail"] = probe_server_health(s.get("port"), s.get("engine", ""))
+        if id(s) in probed_ready:
+            s["health_status"], s["health_detail"] = "ready", "Responding at /v1/models"
+        elif s.get("target_id") == "ollama-daemon" and ollama_status is not None:
+            s["health_status"], s["health_detail"] = "ready", "Responding at /api/ps"
+        else:
+            health_targets.append(s)
+
+    if health_targets:
+        with ThreadPoolExecutor(max_workers=min(6, len(health_targets))) as health_pool:
+            h_futures = {
+                health_pool.submit(probe_server_health, s.get("port"), s.get("engine", "")): s
+                for s in health_targets
+            }
+            for fut, srv in h_futures.items():
+                try:
+                    srv["health_status"], srv["health_detail"] = fut.result()
+                except Exception:
+                    srv["health_status"], srv["health_detail"] = "unknown", "Health probe failed"
+
+    for s in roots.values():
         vram_mib = s["vram_mib"]
         rss_mib = s.get("rss_mib", 0)
-        s["vram_gb"] = f"{vram_mib / 1024:.1f} GB" if vram_mib >= 1024 else f"{vram_mib} MB"
-        s["ram_gb"] = f"{rss_mib / 1024:.1f} GB" if rss_mib >= 1024 else f"{rss_mib} MB"
+        s["vram_gb"] = _format_mib(vram_mib)
+        s["ram_gb"] = _format_mib(rss_mib)
         if s.get("port") and s["port"] != "-":
             s["endpoint_url"] = f"http://localhost:{s['port']}/v1"
         elif s["engine"] == "ollama":
@@ -1023,10 +1059,32 @@ def scan_ai_processes(gpu_apps, listening_ports, all_procs, custom_presets, rout
     return servers
 
 
-def main():
-    custom_presets = load_custom_presets()
+def _custom_preset_is_active(pat, servers):
+    if not pat:
+        return False
+    for s in servers:
+        comm_low = (s.get("comm") or "").lower()
+        cmd_low = (s.get("cmd") or "").lower()
+        eng_low = (s.get("engine") or "").lower()
+        if pat == eng_low or matches_pattern(pat, comm_low, cmd_low, comm_low):
+            return True
+    return False
 
-    with ThreadPoolExecutor(max_workers=6) as pool:
+
+def collect_snapshot():
+    custom_presets = load_custom_presets()
+    builtins = [
+        {"id": "llama-server", "name": "Llama Server", "engine": "llama-server", "cmd": "systemctl --user start llama-server.service", "unit": "llama-server.service"},
+        {"id": "qwen4-server", "name": "Qwen4 Server", "engine": "qwen4-server", "cmd": "systemctl --user start qwen4-server.service", "unit": "qwen4-server.service"},
+        {"id": "dsh", "name": "DeepSeek", "engine": "dsh", "cmd": "dsh web"},
+        {"id": "ollama", "name": "Ollama", "engine": "ollama", "cmd": "ollama serve", "unit": "ollama.service", "scope": "system"},
+        {"id": "strata", "name": "Strata", "engine": "strata", "cmd": "strata launch"},
+        {"id": "voicestudio", "name": "VoiceStudio", "engine": "voicestudio", "cmd": "systemctl --user start voicestudio.service", "unit": "voicestudio.service"},
+        {"id": "vllm", "name": "vLLM", "engine": "vllm", "cmd": "vllm serve"},
+    ]
+    unit_queries = [(b["unit"], b.get("scope", "user")) for b in builtins if b.get("unit")]
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
         f_gpu = pool.submit(fetch_gpu_summary)
         f_apps = pool.submit(fetch_gpu_apps)
         f_ports = pool.submit(fetch_listening_ports)
@@ -1034,6 +1092,7 @@ def main():
         f_router = pool.submit(fetch_llama_router_status)
         f_ollama = pool.submit(fetch_ollama_status)
         f_ram = pool.submit(fetch_ram_summary)
+        f_units = pool.submit(fetch_systemd_unit_states, unit_queries)
 
         gpu_info = f_gpu.result()
         gpu_apps = f_apps.result()
@@ -1042,22 +1101,23 @@ def main():
         router_status = f_router.result()
         ollama_status = f_ollama.result()
         ram_info = f_ram.result()
+        unit_states = f_units.result()
 
     servers = scan_ai_processes(
         gpu_apps, listening_ports, all_procs, custom_presets, router_status, ollama_status
     )
 
     total_ai_vram_mib = sum(s["vram_mib"] for s in servers)
-    total_ai_gb = f"{total_ai_vram_mib / 1024:.1f} GB" if total_ai_vram_mib >= 1024 else f"{total_ai_vram_mib} MB"
+    total_ai_gb = _format_mib(total_ai_vram_mib)
     total_ai_ram_mib = sum(s.get("anon_ram_mib", 0) for s in servers)
     ram_metrics = build_ram_metrics(
         ram_info["ram_total_mib"], ram_info["ram_available_mib"], total_ai_ram_mib
     )
 
     gpu_available = gpu_info["gpu_available"]
-    total_gpu_used = gpu_info["vram_used_mib"]
-    total_gpu_cap = gpu_info["vram_total_mib"]
-    gpu_free_mib = gpu_info["vram_free_mib"]
+    total_gpu_used = max(0, gpu_info["vram_used_mib"])
+    total_gpu_cap = max(0, gpu_info["vram_total_mib"])
+    gpu_free_mib = max(0, gpu_info["vram_free_mib"])
 
     if gpu_available and total_gpu_cap > 0:
         system_vram_mib = max(0, total_gpu_used - total_ai_vram_mib)
@@ -1072,25 +1132,15 @@ def main():
         system_pct = 0
         free_pct = 0
 
-    is_warning = gpu_available and used_pct >= 85
+    is_warning = gpu_available and used_pct >= VRAM_WARNING_PCT
     fit_recommendation = calculate_fit_recommendation(gpu_free_mib, gpu_available=gpu_available)
 
     if len(servers) > 0:
-        badge_text = f"AI ({len(servers)}) • {total_ai_gb}"
+        badge_text = f"AI ({len(servers)}) • {total_ai_gb}" if total_ai_vram_mib > 0 else f"AI ({len(servers)})"
         badge_status = "warning" if is_warning else "active"
     else:
         badge_text = "AI"
         badge_status = "idle"
-
-    builtins = [
-        {"id": "llama-server", "name": "Llama Server", "engine": "llama-server", "cmd": "systemctl --user start llama-server.service", "unit": "llama-server.service"},
-        {"id": "qwen4-server", "name": "Qwen4 Server", "engine": "qwen4-server", "cmd": "systemctl --user start qwen4-server.service", "unit": "qwen4-server.service"},
-        {"id": "dsh", "name": "DeepSeek", "engine": "dsh", "cmd": "dsh web"},
-        {"id": "ollama", "name": "Ollama", "engine": "ollama", "cmd": "ollama serve", "unit": "ollama.service", "scope": "system"},
-        {"id": "strata", "name": "Strata", "engine": "strata", "cmd": "strata launch"},
-        {"id": "voicestudio", "name": "VoiceStudio", "engine": "voicestudio", "cmd": "systemctl --user start voicestudio.service", "unit": "voicestudio.service"},
-        {"id": "vllm", "name": "vLLM", "engine": "vllm", "cmd": "vllm serve"},
-    ]
 
     custom_by_id = {cp["id"]: cp for cp in custom_presets}
 
@@ -1101,16 +1151,15 @@ def main():
             cp = custom_by_id.pop(b["id"])
             cp_dict = dict(cp)
             cp_dict["is_custom"] = True
+            cp_dict["service_state"] = "unknown"
             pat = (cp.get("pattern") or "").strip().lower()
-            cp_dict["is_active"] = bool(pat) and any(
-                pat in s["comm"].lower() or pat in s["cmd"].lower() or pat == s["engine"].lower()
-                for s in servers
-            )
+            cp_dict["is_active"] = _custom_preset_is_active(pat, servers)
+            cp_dict["status"] = "active" if cp_dict["is_active"] else "unknown"
             presets.append(cp_dict)
         else:
             b_dict = dict(b)
             b_dict["is_custom"] = False
-            b_dict["service_state"] = systemd_unit_state(b.get("unit"), b.get("scope", "user")) if b.get("unit") else "unknown"
+            b_dict["service_state"] = unit_states.get((b["unit"], b.get("scope", "user")), "unknown") if b.get("unit") else "unknown"
             b_dict["is_active"] = any(
                 (s.get("service_unit") or "").lower() == f"{b['id']}.service"
                 or (b["id"] != "qwen4-server" and s["engine"] == b["engine"])
@@ -1122,14 +1171,13 @@ def main():
     for cp in custom_by_id.values():
         cp_dict = dict(cp)
         cp_dict["is_custom"] = True
+        cp_dict["service_state"] = "unknown"
         pat = (cp.get("pattern") or "").strip().lower()
-        cp_dict["is_active"] = bool(pat) and any(
-            pat in s["comm"].lower() or pat in s["cmd"].lower() or pat == s["engine"].lower()
-            for s in servers
-        )
+        cp_dict["is_active"] = _custom_preset_is_active(pat, servers)
+        cp_dict["status"] = "active" if cp_dict["is_active"] else "unknown"
         presets.append(cp_dict)
 
-    data = {
+    return {
         "status": badge_status,
         "badge_text": badge_text,
         "server_count": len(servers),
@@ -1142,7 +1190,7 @@ def main():
         "total_ai_vram_mib": total_ai_vram_mib,
         "total_ai_vram_gb": total_ai_gb,
         "system_vram_mib": system_vram_mib,
-        "system_vram_gb": f"{system_vram_mib / 1024:.1f} GB" if system_vram_mib >= 1024 else f"{system_vram_mib} MB",
+        "system_vram_gb": _format_mib(system_vram_mib),
         "gpu_total_mib": total_gpu_cap,
         "gpu_used_mib": total_gpu_used,
         "gpu_free_mib": gpu_free_mib,
@@ -1176,7 +1224,13 @@ def main():
         "recent_events": state_store().recent_events(6),
     }
 
-    print(json.dumps(data, indent=2))
+
+def main():
+    data = collect_snapshot()
+    if "--pretty" in sys.argv[1:]:
+        print(json.dumps(data, indent=2))
+    else:
+        print(json.dumps(data, separators=(",", ":")))
 
 
 if __name__ == "__main__":

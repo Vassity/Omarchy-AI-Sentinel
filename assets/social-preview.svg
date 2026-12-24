@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" role="img" aria-label="AI Sentinel Social Preview">
+  <defs>
+    <linearGradient id="spBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b0e14"/>
+      <stop offset="55%" stop-color="#111726"/>
+      <stop offset="100%" stop-color="#090c12"/>
+    </linearGradient>
+    <linearGradient id="spAccent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#8b5cf6"/>
+      <stop offset="50%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+    <radialGradient id="spGlow1" cx="22%" cy="38%" r="42%">
+      <stop offset="0%" stop-color="#8b5cf6" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#0b0e14" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="spGlow2" cx="80%" cy="62%" r="42%">
+      <stop offset="0%" stop-color="#06b6d4" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#0b0e14" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="spGrid" width="48" height="48" patternUnits="userSpaceOnUse">
+      <path d="M 48 0 L 0 0 0 48" fill="none" stroke="#334155" stroke-opacity="0.16" stroke-width="1"/>
+    </pattern>
+  </defs>
+
+  <rect width="1280" height="640" fill="url(#spBg)"/>
+  <rect width="1280" height="640" fill="url(#spGrid)"/>
+  <rect width="1280" height="640" fill="url(#spGlow1)"/>
+  <rect width="1280" height="640" fill="url(#spGlow2)"/>
+  <rect x="0" y="0" width="1280" height="6" fill="url(#spAccent)"/>
+
+  <!-- Logo -->
+  <g transform="translate(104, 152)">
+    <rect x="0" y="0" width="168" height="168" rx="38" fill="#111827" stroke="#2c3b55" stroke-width="2.5"/>
+    <path d="M84 22 L130 41 L130 83 C130 114 108 135 84 146 C60 135 38 114 38 83 L38 41 Z"
+          fill="#0f172a" stroke="url(#spAccent)" stroke-width="5" stroke-linejoin="round"/>
+    <circle cx="84" cy="77" r="23" fill="none" stroke="#263147" stroke-width="5.5"/>
+    <path d="M84 54 A23 23 0 1 1 63 87" fill="none" stroke="url(#spAccent)" stroke-width="5.5" stroke-linecap="round"/>
+    <polygon points="84,64 95,70.5 95,83.5 84,90 73,83.5 73,70.5" fill="#0f172a" stroke="#38bdf8" stroke-width="2.5" stroke-linejoin="round"/>
+    <circle cx="84" cy="77" r="5" fill="#10b981"/>
+    <rect x="59" y="111" width="50" height="7" rx="3.5" fill="#1e293b"/>
+    <rect x="59" y="111" width="15" height="7" rx="3.5" fill="#64748b"/>
+    <rect x="76" y="111" width="22" height="7" rx="3" fill="url(#spAccent)"/>
+    <circle cx="123" cy="38" r="6" fill="#10b981"/>
+  </g>
+
+  <text x="104" y="408" font-family="Inter, system-ui, sans-serif" font-size="82" font-weight="800" fill="#f8fafc" letter-spacing="-2">AI Sentinel</text>
+  <text x="106" y="462" font-family="Inter, system-ui, sans-serif" font-size="30" font-weight="500" fill="#cbd5e1">Local AI Supervisor &amp; VRAM Telemetry</text>
+  <text x="106" y="502" font-family="'JetBrains Mono', monospace" font-size="20" fill="#38bdf8">Omarchy Linux · Quickshell · NVIDIA &amp; AMD ROCm</text>
+
+  <!-- Right Feature Stack -->
+  <g transform="translate(830, 148)">
+    <rect x="0" y="0" width="356" height="346" rx="22" fill="#0f1522" stroke="#2c3b55" stroke-width="2"/>
+    <rect x="24" y="26" width="308" height="46" rx="12" fill="#13262e" stroke="#10b981" stroke-opacity="0.5"/>
+    <circle cx="48" cy="49" r="6" fill="#10b981"/>
+    <text x="66" y="54" font-family="'JetBrains Mono', monospace" font-size="14" font-weight="700" fill="#f8fafc">LOCAL SERVER READY</text>
+
+    <text x="26" y="112" font-family="'JetBrains Mono', monospace" font-size="13" font-weight="700" fill="#94a3b8">GPU VRAM</text>
+    <text x="330" y="112" text-anchor="end" font-family="'JetBrains Mono', monospace" font-size="13" font-weight="700" fill="#38bdf8">62%</text>
+    <rect x="26" y="124" width="304" height="14" rx="7" fill="#1e293b"/>
+    <rect x="26" y="124" width="42" height="14" rx="7" fill="#64748b"/>
+    <rect x="72" y="124" width="146" height="14" rx="5" fill="url(#spAccent)"/>
+
+    <text x="26" y="176" font-family="'JetBrains Mono', monospace" font-size="13" font-weight="700" fill="#94a3b8">SYSTEM RAM</text>
+    <text x="330" y="176" text-anchor="end" font-family="'JetBrains Mono', monospace" font-size="13" font-weight="700" fill="#8b5cf6">33%</text>
+    <rect x="26" y="188" width="304" height="14" rx="7" fill="#1e293b"/>
+    <rect x="26" y="188" width="84" height="14" rx="7" fill="#64748b"/>
+    <rect x="114" y="188" width="26" height="14" rx="5" fill="#8b5cf6"/>
+
+    <rect x="26" y="230" width="304" height="40" rx="10" fill="#162033" stroke="#2c3b55"/>
+    <text x="178" y="255" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="13" fill="#e2e8f0">llama.cpp · Ollama · vLLM · Strata</text>
+
+    <rect x="26" y="284" width="304" height="40" rx="10" fill="#3b1623" stroke="#f43f5e" stroke-opacity="0.7"/>
+    <text x="178" y="309" text-anchor="middle" font-family="Inter, system-ui, sans-serif" font-size="14" font-weight="700" fill="#fda4af">⏹  Release All VRAM</text>
+  </g>
+</svg>

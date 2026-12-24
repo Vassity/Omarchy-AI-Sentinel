@@ -22,11 +22,13 @@ BarWidget {
     "gpu_name": "",
     "gpu_temp_c": null,
     "gpu_power_w": null,
+    "total_ai_vram_mib": 0,
     "total_ai_vram_gb": "0 MB",
     "system_vram_gb": "0 GB",
     "gpu_used_gb": "0 GB",
     "gpu_free_gb": "0 GB",
     "gpu_total_gb": "0 GB",
+    "gpu_free_mib": 0,
     "gpu_used_pct": 0,
     "ai_vram_pct": 0,
     "system_vram_pct": 0,
@@ -45,18 +47,25 @@ BarWidget {
     "is_ram_warning": false,
     "fit_recommendation": "Checking VRAM...",
     "presets": [],
-    "servers": []
+    "servers": [],
+    "recent_events": []
   })
 
   readonly property string scriptPath: Qt.resolvedUrl("scripts/ai-sampler.py").toString().replace(/^(qs|file):\/\//, "")
-  readonly property string ctlPath: Qt.resolvedUrl("scripts/ai-ctl.py").toString().replace(/^(qs|file):\/\//, "")
-
   readonly property bool opened: panelLoader.item ? panelLoader.item.opened === true : false
   readonly property bool popoutSwitchClosing: panelLoader.item ? panelLoader.item.popoutSwitchClosing === true : false
   readonly property bool showVramInBar: root.setting("showVramInBar", false) === true
+  readonly property bool hasPressureWarning: root.aiData.is_warning === true || root.aiData.is_ram_warning === true
 
   property bool refreshQueued: false
   readonly property bool isRefreshing: samplerProcess.running || refreshQueued
+
+  function neutralizeMarkup(value) {
+    return String(value === undefined || value === null ? "" : value)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+  }
 
   function open() {
     if (panelLoader.item) {
@@ -161,14 +170,10 @@ BarWidget {
       waitForEnd: true
       onStreamFinished: {
         try {
-          var res = JSON.parse(samplerOut.text)
-          root.aiData = res
-          if (panelLoader.item) {
-            panelLoader.item.aiData = res
-          }
+          root.aiData = JSON.parse(samplerOut.text)
         } catch (e) {
           if (samplerOut.text && samplerOut.text.trim().length > 0) {
-            console.warn("[AI Sentinel] sampler JSON parse error:", e, "raw text:", samplerOut.text)
+            console.warn("[AI Sentinel] sampler JSON parse error:", e)
           }
         }
 
@@ -195,7 +200,7 @@ BarWidget {
 
   Timer {
     id: pollTimer
-    interval: root.opened ? 1200 : 3000
+    interval: root.opened ? 1500 : 4000
     running: true
     repeat: true
     onTriggered: root.refresh()
@@ -209,28 +214,33 @@ BarWidget {
     bar: root.bar
     text: "🧠"
     labelText: root.showVramInBar
-      ? (root.aiData.server_count > 0
-        ? root.aiData.total_ai_vram_gb
-        : (root.aiData.gpu_available ? root.aiData.gpu_used_gb : ""))
+      ? ((root.aiData.server_count > 0 && (root.aiData.total_ai_vram_mib || 0) > 0)
+        ? (root.aiData.total_ai_vram_gb || "")
+        : (root.aiData.gpu_available ? (root.aiData.gpu_used_gb || "") : ""))
       : ""
     tooltipText: root.aiData.server_count > 0
-      ? strings.t("title", "AI Sentinel") + ": " + root.aiData.badge_text + (root.aiData.gpu_available ? " (" + root.aiData.gpu_used_pct + "%)" : "")
-      : (root.aiData.gpu_available
-        ? strings.t("title", "AI Sentinel") + " (" + strings.t("idle", "Idle") + ") • " + root.aiData.gpu_used_gb + " / " + root.aiData.gpu_total_gb
-        : strings.t("title", "AI Sentinel") + " (" + strings.t("idle", "Idle") + ")")
+      ? root.neutralizeMarkup(
+          strings.t("title", "AI Sentinel") + ": " + (root.aiData.badge_text || "AI")
+          + (root.aiData.gpu_available ? " (" + (root.aiData.gpu_used_pct || 0) + "%)" : "")
+        )
+      : root.neutralizeMarkup(
+          root.aiData.gpu_available
+            ? strings.t("title", "AI Sentinel") + " (" + strings.t("idle", "Idle") + ") • " + (root.aiData.gpu_used_gb || "0 GB") + " / " + (root.aiData.gpu_total_gb || "0 GB")
+            : strings.t("title", "AI Sentinel") + " (" + strings.t("idle", "Idle") + ")"
+        )
     onPressed: function(buttonCode) {
       if (buttonCode === Qt.LeftButton) root.toggle()
     }
 
     // Active status dot indicator
     Rectangle {
-      visible: root.aiData.server_count > 0 || root.aiData.is_warning
+      visible: root.aiData.server_count > 0 || root.hasPressureWarning
       width: Style.space(8)
       height: Style.space(8)
       radius: root.getRounding(4)
-      color: root.aiData.is_warning
+      color: root.hasPressureWarning
         ? Commons.Color.urgent
-        : (root.aiData.gpu_used_pct >= 70 ? Commons.Color.warning : Commons.Color.accent)
+        : ((root.aiData.gpu_used_pct || 0) >= 70 ? Commons.Color.warning : Commons.Color.accent)
       anchors.top: parent.top
       anchors.right: parent.right
       anchors.topMargin: Style.space(4)

@@ -1,6 +1,7 @@
 import importlib.util
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -58,6 +59,10 @@ class TestAISampler(unittest.TestCase):
         self.assertEqual(
             ai_sampler.extract_model_name("python3 llama-router.py", router_status={"backend_active": True, "current_model": "qwen3-8b"}),
             "qwen3-8b (Loaded)",
+        )
+        self.assertEqual(
+            ai_sampler.extract_model_name("python3.12 -m strata_control.runtime --host compact", comm="python3.12"),
+            "Default Model",
         )
 
     def test_sanitize_cmd_str_masks_secrets(self):
@@ -120,6 +125,16 @@ class TestAISampler(unittest.TestCase):
         self.assertFalse(ai_sampler.matches_pattern("dsh", "oldsh", "/home/user/oldsh", "oldsh"))
         self.assertTrue(ai_sampler.matches_pattern("dsh", "dsh", "dsh web", "dsh"))
         self.assertTrue(ai_sampler.matches_pattern("dsh", "node", "node /usr/bin/dsh web", "node"))
+
+    def test_dsh_web_root_authentication_counts_as_ready(self):
+        error = ai_sampler.urllib.error.HTTPError(
+            "http://127.0.0.1:3080/", 401, "Unauthorized", {}, None
+        )
+        with mock.patch.object(ai_sampler.urllib.request, "urlopen", side_effect=error) as opener:
+            status, detail = ai_sampler.probe_server_health(3080, "dsh")
+        self.assertEqual(status, "ready")
+        self.assertIn("authentication required", detail)
+        self.assertTrue(opener.call_args.args[0].full_url.endswith("/"))
 
     def test_multi_model_ollama_does_not_double_count_pids(self):
         gpu_apps = {101: 2400, 102: 4800}
@@ -184,6 +199,21 @@ class TestAISampler(unittest.TestCase):
         self.assertEqual(servers[0]["rss_mib"], 1600)
         self.assertEqual(servers[0]["anon_ram_mib"], 1000)
 
+    def test_nested_strata_candidates_roll_up_to_top_level_engine(self):
+        all_procs = {
+            400: {"pid": 400, "ppid": 1, "cpu": 1.0, "mem": 0.1, "rss_mib": 100, "anon_rss_mib": 80, "uptime": "05:00", "user": "user", "comm": "python3.12", "args": "strata.py launch"},
+            401: {"pid": 401, "ppid": 400, "cpu": 0.5, "mem": 0.1, "rss_mib": 40, "anon_rss_mib": 30, "uptime": "04:59", "user": "user", "comm": "python3.12", "args": "python -m strata_control.runtime --host compact"},
+            402: {"pid": 402, "ppid": 401, "cpu": 0.8, "mem": 0.2, "rss_mib": 80, "anon_rss_mib": 60, "uptime": "04:58", "user": "user", "comm": "python3.12", "args": "python -m serve.server --engine strata --port 8080"},
+            403: {"pid": 403, "ppid": 402, "cpu": 4.0, "mem": 1.0, "rss_mib": 1200, "anon_rss_mib": 900, "uptime": "04:57", "user": "user", "comm": "strata-q4-lite", "args": "strata-q4-lite --serve --model Qwen4-35B-A3B-Compact.strata"},
+        }
+        servers = ai_sampler.scan_ai_processes({}, {402: [8080]}, all_procs, [], None, None)
+        self.assertEqual(len(servers), 1)
+        self.assertEqual(servers[0]["pid"], 400)
+        self.assertEqual(servers[0]["port"], 8080)
+        self.assertEqual(servers[0]["model"], "Qwen4-35B-A3B-Compact")
+        self.assertEqual(servers[0]["rss_mib"], 1420)
+        self.assertEqual(servers[0]["anon_ram_mib"], 1070)
+
     def test_none_pattern_and_service_unit_do_not_crash(self):
         all_procs = {
             300: {"pid": 300, "ppid": 1, "cpu": 1.0, "mem": 1.0, "rss_mib": 200, "uptime": "01:00", "user": "user", "comm": "llama-server", "args": "llama-server --port 8080"},
@@ -191,6 +221,76 @@ class TestAISampler(unittest.TestCase):
         servers = ai_sampler.scan_ai_processes({}, {300: [8080]}, all_procs, [{"id": "custom1", "name": "Custom 1", "pattern": None}], None, None)
         self.assertEqual(len(servers), 1)
         self.assertIsNone(servers[0].get("service_unit"))
+
+    def test_systemctl_inspection_is_ignored_and_ai_unit_wrapper_is_detected(self):
+        all_procs = {
+            500: {"pid": 500, "ppid": 1, "cpu": 0.1, "mem": 0.1, "rss_mib": 20, "anon_rss_mib": 10, "uptime": "01:00", "user": "user", "comm": "python3", "args": "python3 /home/user/.local/bin/model-router.py"},
+            501: {"pid": 501, "ppid": 1, "cpu": 0.0, "mem": 0.0, "rss_mib": 6, "anon_rss_mib": 6, "uptime": "00:00", "user": "user", "comm": "systemctl", "args": "systemctl --user show llama-server.service --property=Id,ActiveState"},
+        }
+
+        def fake_service(pid):
+            if pid == 500:
+                return {"unit": "llama-server.service", "scope": "user"}
+            return None
+
+        with mock.patch.object(ai_sampler, "get_systemd_service", side_effect=fake_service), \
+                mock.patch.object(ai_sampler, "probe_openai_model", return_value="qwen4-agent"):
+            servers = ai_sampler.scan_ai_processes({}, {500: [8080]}, all_procs, [], None, None)
+        self.assertEqual(len(servers), 1)
+        self.assertEqual(servers[0]["pid"], 500)
+        self.assertEqual(servers[0]["model"], "qwen4-agent")
+        self.assertEqual(servers[0]["health_status"], "ready")
+        self.assertEqual(servers[0]["service_unit"], "llama-server.service")
+
+    def test_custom_preset_is_active_uses_word_boundary(self):
+        servers = [{"comm": "cloudshell", "cmd": "/usr/bin/cloudshell --serve", "engine": "detected-gpu"}]
+        self.assertFalse(ai_sampler._custom_preset_is_active("dsh", servers))
+        servers_dsh = [{"comm": "node", "cmd": "node /usr/bin/dsh web", "engine": "dsh"}]
+        self.assertTrue(ai_sampler._custom_preset_is_active("dsh", servers_dsh))
+
+    def test_llama_router_port_validation(self):
+        shared = ai_sampler._load_shared()
+        with mock.patch.dict(os.environ, {"LLAMA_ROUTER_PORT": "99999"}):
+            self.assertEqual(shared.get_llama_router_port(), 11435)
+        with mock.patch.dict(os.environ, {"LLAMA_ROUTER_PORT": "notaport"}):
+            self.assertEqual(shared.get_llama_router_port(), 11435)
+        with mock.patch.dict(os.environ, {"LLAMA_ROUTER_PORT": "12345"}):
+            self.assertEqual(shared.get_llama_router_port(), 12345)
+
+    def test_strata_path_token_strips_extension(self):
+        self.assertEqual(
+            ai_sampler._clean_model_token("/models/Qwen4-35B.strata"),
+            "Qwen4-35B",
+        )
+
+
+class TestPluginAssetsAndSafety(unittest.TestCase):
+    def test_i18n_catalogs_have_matching_keys(self):
+        with open(os.path.join(REPO_ROOT, "i18n", "en.json"), encoding="utf-8") as f:
+            en = json.load(f)
+        with open(os.path.join(REPO_ROOT, "i18n", "pt-BR.json"), encoding="utf-8") as f:
+            pt = json.load(f)
+        self.assertEqual(set(en.keys()), set(pt.keys()))
+
+    def test_manifest_is_valid_json_with_required_fields(self):
+        with open(os.path.join(REPO_ROOT, "manifest.json"), encoding="utf-8") as f:
+            manifest = json.load(f)
+        for key in ("schemaVersion", "id", "name", "version", "description", "entryPoints"):
+            self.assertIn(key, manifest)
+        self.assertEqual(manifest["id"], "omarchy-ai-sentinel")
+
+    def test_panel_text_elements_explicitly_use_plain_text(self):
+        import re
+        with open(os.path.join(REPO_ROOT, "Panel.qml"), encoding="utf-8") as f:
+            source = f.read()
+        blocks = re.findall(r"\bText\s*\{([^}]*)\}", source, flags=re.S)
+        self.assertGreater(len(blocks), 10)
+        for block in blocks:
+            self.assertIn("textFormat: Text.PlainText", block, f"Missing PlainText in Text block: {block[:120]}")
+
+    def test_dsh_command_falls_back_when_strata_preset_absent(self):
+        with mock.patch.dict(os.environ, {"STRATA_PRESET_PATH": "/nonexistent/strata/preset.json"}):
+            self.assertEqual(ai_ctl._resolve_dsh_command(), "dsh web")
 
 
 class TestAICtl(unittest.TestCase):
@@ -235,6 +335,27 @@ class TestAICtl(unittest.TestCase):
             with mock.patch.object(ai_ctl, "CONFIG_DIR", tmp), mock.patch.object(ai_ctl, "CUSTOM_PRESETS_FILE", pfile):
                 ai_ctl.add_preset("fake-ai", "Fake AI", "fake-ai", "definitely_not_a_real_binary_xyz123 --serve")
                 self.assertFalse(ai_ctl.start_engine("fake-ai"))
+
+    def test_dsh_local_strata_launcher_exports_existing_key(self):
+        launcher = os.path.join(REPO_ROOT, "scripts", "dsh-local-strata")
+        with tempfile.TemporaryDirectory() as tmp:
+            config_dir = os.path.join(tmp, ".config", "strata", "launch-presets")
+            os.makedirs(config_dir)
+            with open(os.path.join(config_dir, "compact-128k-2.json"), "w", encoding="utf-8") as f:
+                json.dump({"api_key": "sk-local-test-key"}, f)
+            bin_dir = os.path.join(tmp, "bin")
+            os.makedirs(bin_dir)
+            marker = os.path.join(tmp, "marker")
+            fake_dsh = os.path.join(bin_dir, "dsh")
+            with open(fake_dsh, "w", encoding="utf-8") as f:
+                f.write("#!/bin/sh\nprintf '%s|%s' \"$QWEN4_35B_A3B_COMPACT_API_KEY\" \"$1\" > \"$MARKER\"\n")
+            os.chmod(fake_dsh, 0o700)
+            env = os.environ.copy()
+            env.update({"HOME": tmp, "PATH": f"{bin_dir}:{env['PATH']}", "MARKER": marker})
+            result = subprocess.run([launcher, "web"], env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            with open(marker, encoding="utf-8") as f:
+                self.assertEqual(f.read(), "sk-local-test-key|web")
 
 
 if __name__ == "__main__":
