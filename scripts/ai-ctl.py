@@ -9,25 +9,23 @@ import signal
 import subprocess
 import sys
 import time
-import urllib.error
 import urllib.request
 
-CONFIG_DIR = os.path.expanduser("~/.config/omarchy-ai-sentinel")
-CUSTOM_PRESETS_FILE = os.path.join(CONFIG_DIR, "custom_presets.json")
-EVENTS_FILE = os.path.join(CONFIG_DIR, "events.json")
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-MAX_EVENTS = 100
-_STATE_MODULE = None
 
 
 def _load_state_module():
-    global _STATE_MODULE
-    if _STATE_MODULE is None:
-        state_path = os.path.join(SCRIPT_DIR, "sentinel_state.py")
-        spec = importlib.util.spec_from_file_location("sentinel_state", state_path)
-        _STATE_MODULE = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(_STATE_MODULE)
-    return _STATE_MODULE
+    state_path = os.path.join(SCRIPT_DIR, "sentinel_state.py")
+    spec = importlib.util.spec_from_file_location("sentinel_state", state_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_STATE_MODULE = _load_state_module()
+CONFIG_DIR = _STATE_MODULE.CONFIG_DIR
+CUSTOM_PRESETS_FILE = _STATE_MODULE.CUSTOM_PRESETS_FILE
+EVENTS_FILE = _STATE_MODULE.EVENTS_FILE
 
 # Core system, window manager, desktop compositor, and user session components
 # that must NEVER be killed or signaled under any circumstances.
@@ -35,8 +33,9 @@ PROTECTED_COMMS = {
     "systemd", "init", "hyprland", "start-hyprland", "xwayland",
     "quickshell", "omarchy", "bash", "zsh", "sh", "fish",
     "pipewire", "wireplumber", "dbus", "dbus-broker", "dbus-daemon",
-    "portal", "xdg-desktop-portal", "xdg-desktop-portal-hyprland",
-    "xdg-desktop-portal-gtk", "fcitx5", "gnome-keyring-d", "polkit",
+    "portal", "xdg-desktop-por", "xdg-desktop-portal",
+    "xdg-desktop-portal-hyprland", "xdg-desktop-portal-gtk",
+    "fcitx5", "gnome-keyring-d", "polkit",
     "polkitd", "antigravity", "electron", "chrome", "firefox", "chromium",
     "librewolf", "zen", "zen-bin", "brave", "vivaldi",
     "alacritty", "kitty", "foot", "ghostty", "wezterm", "steam",
@@ -45,8 +44,9 @@ PROTECTED_COMMS = {
     "wayland-session", "uwsm", "owed", "kwin_wayland", "sway", "waybar",
 }
 
+
 def _load_sampler_module():
-    sampler_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ai-sampler.py")
+    sampler_path = os.path.join(SCRIPT_DIR, "ai-sampler.py")
     spec = importlib.util.spec_from_file_location("ai_sampler", sampler_path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -54,16 +54,11 @@ def _load_sampler_module():
 
 
 def load_custom_presets():
-    return _load_state_module().load_custom_presets(CUSTOM_PRESETS_FILE)
-
-
-def _parse_nonnegative(value):
-    state = _load_state_module()
-    return state.parse_nonnegative(value, state.MAX_CONTEXT_SIZE)
+    return _STATE_MODULE.load_custom_presets(CUSTOM_PRESETS_FILE)
 
 
 def save_custom_presets(presets):
-    _load_state_module().save_custom_presets(presets, CUSTOM_PRESETS_FILE, config_dir=CONFIG_DIR)
+    _STATE_MODULE.save_custom_presets(presets, CUSTOM_PRESETS_FILE, config_dir=CONFIG_DIR)
 
 
 def _derive_pattern_from_cmd(argv, fallback_id):
@@ -101,50 +96,50 @@ def add_preset(preset_id, name, pattern, cmd, gpu_budget_mib=0, context_size=0):
 
     clean_pattern = pattern.strip()[:64] if pattern and pattern.strip() else _derive_pattern_from_cmd(argv, preset_id)
     try:
-        gpu_budget_mib = max(0, min(int(gpu_budget_mib or 0), 1024 * 1024))
-        context_size = max(0, min(int(context_size or 0), 16_777_216))
+        gpu_budget_mib = max(0, min(int(gpu_budget_mib or 0), _STATE_MODULE.MAX_GPU_BUDGET_MIB))
+        context_size = max(0, min(int(context_size or 0), _STATE_MODULE.MAX_CONTEXT_SIZE))
     except (ValueError, TypeError):
         print("[AI Sentinel] GPU budget and context must be whole numbers")
         return False
 
-    presets = load_custom_presets()
-    for p in presets:
-        if p["id"] == preset_id:
-            p["name"] = name
-            p["pattern"] = clean_pattern
-            p["cmd"] = clean_cmd
-            p["gpu_budget_mib"] = gpu_budget_mib
-            p["context_size"] = context_size
-            save_custom_presets(presets)
-            print(f"Updated preset: {name}")
-            return True
+    def _apply(presets):
+        for p in presets:
+            if p["id"] == preset_id:
+                p["name"] = name
+                p["pattern"] = clean_pattern
+                p["cmd"] = clean_cmd
+                p["gpu_budget_mib"] = gpu_budget_mib
+                p["context_size"] = context_size
+                return presets, f"Updated preset: {name}"
+        presets.append({
+            "id": preset_id,
+            "name": name,
+            "pattern": clean_pattern,
+            "cmd": clean_cmd,
+            "gpu_budget_mib": gpu_budget_mib,
+            "context_size": context_size,
+        })
+        return presets, f"Added preset: {name}"
 
-    presets.append({
-        "id": preset_id,
-        "name": name,
-        "pattern": clean_pattern,
-        "cmd": clean_cmd,
-        "gpu_budget_mib": gpu_budget_mib,
-        "context_size": context_size,
-    })
-    save_custom_presets(presets)
-    print(f"Added preset: {name}")
+    msg = _STATE_MODULE.mutate_custom_presets(_apply, CUSTOM_PRESETS_FILE, config_dir=CONFIG_DIR)
+    print(msg)
     return True
 
 
 def remove_preset(preset_id):
-    presets = load_custom_presets()
-    new_presets = [p for p in presets if p["id"] != preset_id]
-    if len(new_presets) == len(presets):
-        print(f"Preset not found: {preset_id}")
-        return False
-    save_custom_presets(new_presets)
-    print(f"Removed preset: {preset_id}")
-    return True
+    def _apply(presets):
+        new_presets = [p for p in presets if p["id"] != preset_id]
+        if len(new_presets) == len(presets):
+            return None, False
+        return new_presets, True
+
+    removed = _STATE_MODULE.mutate_custom_presets(_apply, CUSTOM_PRESETS_FILE, config_dir=CONFIG_DIR)
+    print(f"Removed preset: {preset_id}" if removed else f"Preset not found: {preset_id}")
+    return removed
 
 
 def _get_ollama_base_url():
-    return _load_state_module().get_ollama_base_url()
+    return _STATE_MODULE.get_ollama_base_url()
 
 
 def unload_ollama_model(model_tag):
@@ -178,7 +173,7 @@ def unload_all_ollama_models():
 
 
 def unload_llama_router():
-    port = _load_state_module().get_llama_router_port()
+    port = _STATE_MODULE.get_llama_router_port()
     try:
         req = urllib.request.Request(f"http://127.0.0.1:{port}/unload", data=b"{}")
         with urllib.request.urlopen(req, timeout=1.0):
@@ -189,7 +184,7 @@ def unload_llama_router():
 
 
 def get_systemd_unit(pid):
-    return _load_state_module().get_systemd_service(pid)
+    return _STATE_MODULE.get_systemd_service(pid)
 
 
 def is_safe_to_kill(pid):
@@ -250,9 +245,10 @@ def stop_target(target):
     if str(target) == "ollama-daemon":
         try:
             result = subprocess.run(["systemctl", "stop", "ollama.service"], capture_output=True, text=True, timeout=5)
-        except subprocess.TimeoutExpired:
-            print("Timed out stopping ollama.service")
-            record_event("error", "Timed out stopping ollama.service")
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            msg = "Timed out stopping ollama.service" if isinstance(exc, subprocess.TimeoutExpired) else f"Could not invoke systemctl: {exc}"
+            print(msg)
+            record_event("error", msg)
             return False
         if result.returncode != 0:
             detail = (result.stderr or result.stdout or "permission denied").strip().splitlines()
@@ -285,8 +281,24 @@ def stop_target(target):
                 with open(f"/proc/{pid}/cmdline", "rb") as f:
                     cmdline = f.read().decode("utf-8", "replace").lower()
                 if "ollama" in cmdline:
-                    unload_all_ollama_models()
-                    return True
+                    unloaded = unload_all_ollama_models()
+                    try:
+                        req = urllib.request.Request(f"{_get_ollama_base_url()}/api/ps")
+                        with urllib.request.urlopen(req, timeout=0.4) as resp:
+                            data = json.loads(resp.read().decode("utf-8", "replace"))
+                        remaining = data.get("models") or []
+                    except Exception:
+                        remaining = None
+                    if remaining == []:
+                        if unloaded > 0:
+                            print(f"Unloaded {unloaded} Ollama model(s)")
+                            record_event("stop", f"Unloaded {unloaded} Ollama model(s)")
+                        else:
+                            print("No loaded Ollama models to unload")
+                        return True
+                    print("Failed to unload all Ollama models")
+                    record_event("error", "Failed to unload all Ollama models")
+                    return False
             except Exception:
                 pass
             print(f"Permission denied: PID {pid} owned by UID {stat_info.st_uid}")
@@ -307,13 +319,20 @@ def stop_target(target):
     if service:
         unit = service["unit"]
         systemctl = ["systemctl"] + (["--user"] if service["scope"] == "user" else [])
-        check = subprocess.run(systemctl + ["is-active", "--quiet", unit])
+        try:
+            check = subprocess.run(systemctl + ["is-active", "--quiet", unit], timeout=2)
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            msg = f"Timed out checking {unit}" if isinstance(exc, subprocess.TimeoutExpired) else f"Could not check {unit}: {exc}"
+            print(msg)
+            record_event("error", msg)
+            return False
         if check.returncode == 0:
             try:
                 stopped = subprocess.run(systemctl + ["stop", unit], capture_output=True, text=True, timeout=5)
-            except subprocess.TimeoutExpired:
-                print(f"Timed out stopping {unit}")
-                record_event("error", f"Timed out stopping {unit}")
+            except (subprocess.TimeoutExpired, OSError) as exc:
+                msg = f"Timed out stopping {unit}" if isinstance(exc, subprocess.TimeoutExpired) else f"Could not stop {unit}: {exc}"
+                print(msg)
+                record_event("error", msg)
                 return False
             if stopped.returncode != 0:
                 detail = (stopped.stderr or stopped.stdout or "permission denied").strip().splitlines()
@@ -323,7 +342,10 @@ def stop_target(target):
                 return False
             for _ in range(10):
                 time.sleep(0.1)
-                chk = subprocess.run(systemctl + ["is-active", "--quiet", unit], timeout=2)
+                try:
+                    chk = subprocess.run(systemctl + ["is-active", "--quiet", unit], timeout=2)
+                except (subprocess.TimeoutExpired, OSError):
+                    break
                 if chk.returncode != 0:
                     print(f"Stopped {unit}")
                     record_event("stop", f"Stopped {unit}")
@@ -357,6 +379,32 @@ def stop_target(target):
             try:
                 os.kill(pid, 0)
             except OSError:
+                alive_children = []
+                for c in children:
+                    try:
+                        os.kill(c, 0)
+                        alive_children.append(c)
+                    except OSError:
+                        pass
+                if alive_children:
+                    for _ in range(5):
+                        time.sleep(0.1)
+                        still_alive = []
+                        for c in alive_children:
+                            try:
+                                os.kill(c, 0)
+                                still_alive.append(c)
+                            except OSError:
+                                pass
+                        alive_children = still_alive
+                        if not alive_children:
+                            break
+                    for c in alive_children:
+                        if is_safe_to_kill(c):
+                            try:
+                                os.kill(c, signal.SIGKILL)
+                            except OSError:
+                                pass
                 print(f"Stopped PID {pid}")
                 record_event("stop", f"Stopped PID {pid}")
                 return True
@@ -395,7 +443,7 @@ def stop_all():
     if unload_llama_router():
         stopped_count += 1
 
-    # 2. Stop legitimate active user AI systemd services
+    # 2. Stop legitimate active AI systemd services (batched status check)
     allowed_services = [
         "llama-server.service",
         "llama-router.service",
@@ -409,36 +457,58 @@ def stop_all():
         "localai.service",
         "ollama.service",
     ]
-    for s in allowed_services:
-        for prefix in (["systemctl", "--user"], ["systemctl"]):
+    sampler = None
+    try:
+        sampler = _load_sampler_module()
+    except Exception:
+        pass
+
+    unit_queries = [(s, scope) for s in allowed_services for scope in ("user", "system")]
+    active_units = []
+    states = sampler.fetch_systemd_unit_states(unit_queries, strict=True) if sampler is not None else None
+    if states is not None:
+        active_units = [
+            (unit, scope) for (unit, scope), state in states.items()
+            if state in ("active", "activating", "reloading")
+        ]
+    else:
+        for s, scope in unit_queries:
+            prefix = ["systemctl"] + (["--user"] if scope == "user" else [])
             try:
-                check = subprocess.run(prefix + ["is-active", "--quiet", s], timeout=2)
-                if check.returncode == 0:
-                    result = subprocess.run(prefix + ["stop", s], capture_output=True, text=True, timeout=5)
-                    if result.returncode == 0:
-                        stopped_count += 1
-                    else:
-                        stop_errors.append((result.stderr or result.stdout or s).strip().splitlines()[-1])
-            except subprocess.TimeoutExpired:
-                stop_errors.append(f"Timed out stopping {s}")
+                if subprocess.run(prefix + ["is-active", "--quiet", s], timeout=2).returncode == 0:
+                    active_units.append((s, scope))
+            except (subprocess.TimeoutExpired, OSError) as exc:
+                stop_errors.append(f"Timed out checking {s}" if isinstance(exc, subprocess.TimeoutExpired) else f"Could not check {s}: {exc}")
+
+    for s, scope in active_units:
+        prefix = ["systemctl"] + (["--user"] if scope == "user" else [])
+        try:
+            result = subprocess.run(prefix + ["stop", s], capture_output=True, text=True, timeout=5)
+            if result.returncode == 0:
+                stopped_count += 1
+            else:
+                lines = (result.stderr or result.stdout or s).strip().splitlines()
+                stop_errors.append(lines[-1] if lines else s)
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            stop_errors.append(f"Timed out stopping {s}" if isinstance(exc, subprocess.TimeoutExpired) else f"Could not stop {s}: {exc}")
 
     # 3. Discover active AI server PIDs using the same safe scanner logic
     safe_pids = set()
-    try:
-        sampler = _load_sampler_module()
-        gpu_apps = sampler.fetch_gpu_apps()
-        ports = sampler.fetch_listening_ports()
-        all_procs = sampler.fetch_processes()
-        custom_presets = load_custom_presets()
-        servers = sampler.scan_ai_processes(gpu_apps, ports, all_procs, custom_presets, None, None)
-        for srv in servers:
-            pid = srv.get("pid")
-            if isinstance(pid, int) and not srv.get("is_ollama_api"):
-                if is_safe_to_kill(pid):
-                    safe_pids.add(pid)
-                    safe_pids.update(get_direct_children(pid))
-    except Exception:
-        pass
+    if sampler is not None:
+        try:
+            gpu_apps = sampler.fetch_gpu_apps()
+            ports = sampler.fetch_listening_ports()
+            all_procs = sampler.fetch_processes()
+            custom_presets = load_custom_presets()
+            servers = sampler.scan_ai_processes(gpu_apps, ports, all_procs, custom_presets, None, None)
+            for srv in servers:
+                pid = srv.get("pid")
+                if isinstance(pid, int) and not srv.get("is_ollama_api"):
+                    if is_safe_to_kill(pid):
+                        safe_pids.add(pid)
+                        safe_pids.update(get_direct_children(pid))
+        except Exception:
+            pass
 
     # 4. Also sweep exact known standalone binary names owned by current user
     current_uid = os.getuid()
@@ -521,23 +591,43 @@ def run_command_safely(cmd_str, label=None):
         print("Empty command")
         return False
 
-    # Handle systemctl --user start <unit> synchronously for real status reporting
+    # Guard systemctl lifecycle commands regardless of flag ordering or extra unit args.
+    if argv and os.path.basename(argv[0]) == "systemctl":
+        positionals = [a for a in argv[1:] if not a.startswith("-")]
+        action = positionals[0].lower() if positionals else ""
+        units = positionals[1:]
+        if action in ("start", "restart", "reload", "try-restart", "stop", "kill"):
+            for unit in units:
+                if any(k in unit.lower() for k in _STATE_MODULE.FORBIDDEN_SERVICE_KEYWORDS):
+                    print(f"Safety abort: refusing to {action} protected unit '{unit}'")
+                    return False
+
+    # Handle systemctl --user start <single-unit> synchronously for real status reporting
     if (
         len(argv) >= 4
         and os.path.basename(argv[0]) == "systemctl"
-        and argv[1] == "--user"
-        and argv[2] == "start"
+        and "--user" in argv[1:]
+        and "start" in argv[1:]
+        and len([a for a in argv[1:] if not a.startswith("-")]) == 2
     ):
-        unit = argv[3]
-        cat_chk = subprocess.run(
-            ["systemctl", "--user", "cat", unit],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        if cat_chk.returncode != 0:
-            print(f"Unit '{unit}' not found — add a custom preset")
+        unit = [a for a in argv[1:] if not a.startswith("-")][1]
+        try:
+            cat_chk = subprocess.run(
+                ["systemctl", "--user", "cat", unit],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=3,
+            )
+            if cat_chk.returncode != 0:
+                print(f"Unit '{unit}' not found — add a custom preset")
+                return False
+            res = subprocess.run(argv, capture_output=True, text=True, timeout=5)
+        except subprocess.TimeoutExpired:
+            print(f"Timed out starting {unit}")
             return False
-        res = subprocess.run(argv, capture_output=True, text=True, timeout=5)
+        except OSError as e:
+            print(f"Failed to invoke systemctl: {e}")
+            return False
         if res.returncode != 0:
             err = (res.stderr or res.stdout or "").strip().splitlines()
             msg = err[-1] if err else f"exit {res.returncode}"
@@ -554,13 +644,17 @@ def run_command_safely(cmd_str, label=None):
     run_env = os.environ.copy()
     run_env.update(env_overrides)
 
-    proc = subprocess.Popen(
-        argv,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        env=run_env,
-        start_new_session=True,
-    )
+    try:
+        proc = subprocess.Popen(
+            argv,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=run_env,
+            start_new_session=True,
+        )
+    except OSError as e:
+        print(f"Failed to start {display}: {e}")
+        return False
     time.sleep(0.15)
     rc = proc.poll()
     if rc is not None and rc != 0:
@@ -643,36 +737,101 @@ def copy_to_clipboard(text):
 
 
 def record_event(kind, message, detail=""):
-    _load_state_module().record_event(kind, message, detail, events_file=EVENTS_FILE)
+    _STATE_MODULE.record_event(kind, message, detail, events_file=EVENTS_FILE)
+
+
+def _read_plugin_version():
+    manifest_path = os.path.join(os.path.dirname(SCRIPT_DIR), "manifest.json")
+    try:
+        with open(manifest_path, "r", encoding="utf-8") as f:
+            return str(json.load(f).get("version") or "unknown")
+    except (OSError, ValueError, TypeError):
+        return "unknown"
+
+
+def _sanitize_model_label(model):
+    if not isinstance(model, str):
+        return model
+    if (
+        model.startswith(("/", "~/", "./", "../"))
+        or re.match(r"^[A-Za-z]:[\\/]", model)
+        or re.search(r"\.(?:gguf|bin|safetensors|strata)$", model, re.I)
+    ):
+        model = re.split(r"[\\/]", model.rstrip("\\/"))[-1]
+    return _STATE_MODULE.sanitize_text(model, redact_paths=True)
 
 
 def build_diagnostics():
     sampler = _load_sampler_module()
     try:
-        snapshot = sampler.collect_snapshot()
+        snapshot = sampler.collect_snapshot(persist_health=False)
     except Exception:
         snapshot = {"sampler_error": "Could not read sampler output"}
     servers = []
     for server in snapshot.get("servers", []):
         if not isinstance(server, dict):
             continue
-        projected = {k: server.get(k) for k in ("name", "engine", "model", "port", "health_status", "health_detail", "service_unit", "service_scope", "vram_mib", "rss_mib")}
-        model = projected.get("model")
-        if isinstance(model, str) and (model.startswith(("/", "~/")) or re.match(r"^[A-Za-z]:[\\/]", model)):
-            projected["model"] = os.path.basename(os.path.normpath(os.path.expanduser(model)))
+        projected = {
+            k: server.get(k)
+            for k in (
+                "name", "engine", "model", "port", "health_status",
+                "health_detail", "service_unit", "service_scope",
+                "vram_mib", "rss_mib", "anon_ram_mib",
+            )
+        }
+        if isinstance(projected.get("name"), str):
+            projected["name"] = _STATE_MODULE.sanitize_text(projected["name"], redact_paths=True)
+        projected["model"] = _sanitize_model_label(projected.get("model"))
+        if isinstance(projected.get("health_detail"), str):
+            projected["health_detail"] = _STATE_MODULE.sanitize_text(projected["health_detail"], redact_paths=True)
         servers.append(projected)
+    events = []
+    for event in snapshot.get("recent_events", []):
+        if not isinstance(event, dict):
+            continue
+        events.append({
+            "time": event.get("time"),
+            "kind": event.get("kind"),
+            "message": _STATE_MODULE.sanitize_text(event.get("message", ""), redact_paths=True),
+            "detail": _STATE_MODULE.sanitize_text(event.get("detail", ""), redact_paths=True),
+        })
+    gpu_info = {
+        k: snapshot.get(k)
+        for k in ("gpu_name", "gpu_vendor", "gpu_total_mib", "gpu_used_mib", "gpu_free_mib", "gpu_compute_pct", "gpu_temp_c", "gpu_power_w")
+    }
+    if isinstance(gpu_info.get("gpu_name"), str):
+        gpu_info["gpu_name"] = _STATE_MODULE.sanitize_text(gpu_info["gpu_name"], redact_paths=True)
+    presets = []
+    for p in snapshot.get("presets", []):
+        if not isinstance(p, dict):
+            continue
+        presets.append({
+            "id": _STATE_MODULE.sanitize_text(p.get("id"), redact_paths=True) if isinstance(p.get("id"), str) else p.get("id"),
+            "name": _STATE_MODULE.sanitize_text(p.get("name"), redact_paths=True) if isinstance(p.get("name"), str) else p.get("name"),
+            "is_active": p.get("is_active"),
+            "service_state": p.get("service_state"),
+            "gpu_budget_mib": p.get("gpu_budget_mib"),
+            "context_size": p.get("context_size"),
+        })
     safe = {
+        "schema_version": 1,
+        "plugin_version": _read_plugin_version(),
         "captured_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "status": snapshot.get("status"),
         "gpu_available": snapshot.get("gpu_available"),
         "is_warning": snapshot.get("is_warning"),
         "is_ram_warning": snapshot.get("is_ram_warning"),
-        "gpu": {k: snapshot.get(k) for k in ("gpu_name", "gpu_vendor", "gpu_total_mib", "gpu_used_mib", "gpu_free_mib", "gpu_compute_pct")},
-        "ram": {k: snapshot.get(k) for k in ("ram_total_mib", "ram_used_mib", "ram_available_mib", "ram_used_pct", "ai_ram_mib")},
+        "gpu": gpu_info,
+        "ram": {
+            k: snapshot.get(k)
+            for k in ("ram_total_mib", "ram_used_mib", "ram_available_mib", "ram_used_pct", "ai_ram_mib")
+        },
         "servers": servers,
-        "presets": [{k: p.get(k) for k in ("id", "name", "is_active", "service_state", "gpu_budget_mib", "context_size")} for p in snapshot.get("presets", []) if isinstance(p, dict)],
-        "recent_events": snapshot.get("recent_events", []),
+        "presets": presets,
+        "recent_events": events,
     }
+    if snapshot.get("sampler_error"):
+        safe["sampler_error"] = _STATE_MODULE.sanitize_text(snapshot["sampler_error"], redact_paths=True)
     return json.dumps(safe, indent=2, ensure_ascii=False)
 
 

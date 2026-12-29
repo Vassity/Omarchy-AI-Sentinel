@@ -1,0 +1,2 @@
+# Historical synthetic unit-test fixture (replaced on HEAD with dynamically built strings)
+ddfc5da0b5bff1d5d24cd6bc7dad872f0ed24c9a:tests/test_ai_sentinel.py:curl-auth-header:72

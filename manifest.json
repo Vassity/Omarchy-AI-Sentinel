@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "omarchy-ai-sentinel",
   "name": "AI Sentinel",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "author": "777Business",
   "license": "MIT",
   "description": "Local AI & LLM server manager for Omarchy with GPU and system RAM telemetry, readiness checks, service controls, launch profiles, and diagnostics.",

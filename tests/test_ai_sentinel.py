@@ -1,6 +1,8 @@
+import concurrent.futures
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -17,28 +19,95 @@ def load_module(name, rel_path):
     return mod
 
 
+sentinel_state = load_module("sentinel_state", "scripts/sentinel_state.py")
 ai_sampler = load_module("ai_sampler", "scripts/ai-sampler.py")
 ai_ctl = load_module("ai_ctl", "scripts/ai-ctl.py")
 
 
-class _NullState:
-    """No-op state store so unit tests never touch the real user config."""
+class TestSentinelState(unittest.TestCase):
+    def test_ollama_base_url_and_port_parsing(self):
+        cases = [
+            ("", "http://127.0.0.1:11434", 11434),
+            ("https://ollama.example.com", "https://ollama.example.com", 443),
+            ("https://ollama.example.com/api/", "https://ollama.example.com/api", 443),
+            ("http://proxy.local/ollama/", "http://proxy.local/ollama", 80),
+            ("0.0.0.0:11435", "http://127.0.0.1:11435", 11435),
+            ("[::]:11436", "http://127.0.0.1:11436", 11436),
+            ("[::1]:11437", "http://[::1]:11437", 11437),
+            ("[::0]:11436", "http://127.0.0.1:11436", 11436),
+            (":11435", "http://127.0.0.1:11435", 11435),
+            ("ftp://invalid.example", "http://127.0.0.1:11434", 11434),
+            ("http://127.0.0.1:99999", "http://127.0.0.1:11434", 11434),
+        ]
+        for raw, expected_url, expected_port in cases:
+            with self.subTest(raw=raw), mock.patch.dict(os.environ, {"OLLAMA_HOST": raw}, clear=False):
+                self.assertEqual(sentinel_state.get_ollama_base_url(), expected_url)
+                self.assertEqual(sentinel_state.get_ollama_port(), expected_port)
 
-    def record_health_changes(self, servers):
-        pass
+    def test_sanitize_text_redacts_secrets_and_home_paths(self):
+        bearer_tok = "sk-" + "syntheticToken987654"
+        url_cred = "alice" + ":" + "hunter2"
+        raw = (
+            f"Authorization: Bearer {bearer_tok} "
+            f"https://{url_cred}@example.com/v1 "
+            f"socks5://{url_cred}@proxy.example:1080 "
+            "X-API-Key: headersecretvalue "
+            "OPENAI_API_KEY=plainsecret "
+            "GITHUB_TOKEN=ghplainsecret "
+            "PRIVATE_KEY=privplainsecret "
+            "query?token=urltokensecret "
+            "pip install hf_transfer "
+            "path=[/home/someone/.local/share/model.gguf]"
+        )
+        no_path_redact = sentinel_state.sanitize_text(raw, redact_paths=False)
+        for leaked in (bearer_tok, url_cred, "headersecretvalue", "plainsecret", "ghplainsecret", "privplainsecret", "urltokensecret"):
+            self.assertNotIn(leaked, no_path_redact)
+        self.assertIn("Bearer ***", no_path_redact)
+        self.assertIn("https://***@example.com/v1", no_path_redact)
+        self.assertIn("socks5://***@proxy.example:1080", no_path_redact)
+        self.assertIn("X-API-Key: ***", no_path_redact)
+        self.assertIn("OPENAI_API_KEY=***", no_path_redact)
+        self.assertIn("GITHUB_TOKEN=***", no_path_redact)
+        self.assertIn("PRIVATE_KEY=***", no_path_redact)
+        self.assertIn("token=***", no_path_redact)
+        self.assertIn("hf_transfer", no_path_redact)
+        self.assertIn("/home/someone/", no_path_redact)
 
-    def recent_events(self, limit=8):
-        return []
+        with_path_redact = sentinel_state.sanitize_text(raw, redact_paths=True)
+        self.assertNotIn("/home/someone", with_path_redact)
+        self.assertIn("[~/.local/share/model.gguf]", with_path_redact)
+
+        unclosed_kv = sentinel_state.sanitize_text('OPENAI_API_KEY="unclosed secret tail')
+        self.assertNotIn("secret", unclosed_kv)
+        self.assertNotIn("tail", unclosed_kv)
+        escaped_kv = sentinel_state.sanitize_text('SECRET="foo\\"bar"')
+        self.assertNotIn("bar", escaped_kv)
+
+    def test_record_event_redacts_secrets_and_locks_concurrent_writes(self):
+        fake_key = "hf_" + "concurrentTestKey123"
+        with tempfile.TemporaryDirectory() as tmp:
+            events_file = os.path.join(tmp, "events.json")
+
+            def write_one(idx):
+                sentinel_state.record_event(
+                    "test",
+                    f"event-{idx}",
+                    f"Bearer {fake_key}",
+                    events_file=events_file,
+                )
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+                list(pool.map(write_one, range(24)))
+
+            with open(events_file, encoding="utf-8") as f:
+                events = json.load(f)
+            self.assertEqual(len(events), 24)
+            for evt in events:
+                self.assertNotIn(fake_key, evt["detail"])
+                self.assertIn("Bearer ***", evt["detail"])
 
 
 class TestAISampler(unittest.TestCase):
-    def setUp(self):
-        self._state_patcher = mock.patch.object(ai_sampler, "state_store", return_value=_NullState())
-        self._state_patcher.start()
-
-    def tearDown(self):
-        self._state_patcher.stop()
-
     def test_extract_model_name_variants(self):
         self.assertEqual(
             ai_sampler.extract_model_name("llama-server -m /models/Qwen2.5-7B-Q4_K_M.gguf --port 8080"),
@@ -66,20 +135,121 @@ class TestAISampler(unittest.TestCase):
         )
 
     def test_sanitize_cmd_str_masks_secrets(self):
-        raw = "vllm serve my-model --api-key sk-123456 --hf-token=hf_secret --port 8000"
+        sk_tok = "sk-" + "123456"
+        hf_tok = "hf_" + "secret"
+        raw = f"vllm serve my-model --api-key {sk_tok} --hf-token={hf_tok} --port 8000"
         cleaned = ai_sampler.sanitize_cmd_str(raw)
-        self.assertNotIn("sk-123456", cleaned)
-        self.assertNotIn("hf_secret", cleaned)
+        self.assertNotIn(sk_tok, cleaned)
+        self.assertNotIn(hf_tok, cleaned)
         self.assertIn("--api-key '***'", cleaned)
         self.assertIn("--hf-token=***", cleaned)
 
     def test_sanitize_cmd_str_masks_bearer_and_url_credentials(self):
-        raw = 'curl -H "Authorization: Bearer sk-abcdef123456" https://user:pass@example.com/v1'
+        bearer_tok = "sk-" + "abcdef123456"
+        creds = "user" + ":" + "pass"
+        raw = f'curl -H "Authorization: Bearer {bearer_tok}" https://{creds}@example.com/v1'
         cleaned = ai_sampler.sanitize_cmd_str(raw)
-        self.assertNotIn("sk-abcdef123456", cleaned)
-        self.assertNotIn("user:pass", cleaned)
+        self.assertNotIn(bearer_tok, cleaned)
+        self.assertNotIn(creds, cleaned)
         self.assertIn("Bearer ***", cleaned)
         self.assertIn("https://***@example.com/v1", cleaned)
+
+    def test_sanitize_cmd_str_handles_unclosed_quote_and_extra_flags(self):
+        tok_a = "sk-" + "unquotedLeak999"
+        tok_b = "hf_" + "accessToken888"
+        tok_c = "my" + "clientsecret777"
+        raw_malformed = f'llama-server --api-key "{tok_a} unclosed tail'
+        cleaned_malformed = ai_sampler.sanitize_cmd_str(raw_malformed)
+        self.assertNotIn(tok_a, cleaned_malformed)
+        self.assertNotIn("unclosed", cleaned_malformed)
+        self.assertNotIn("tail", cleaned_malformed)
+        self.assertIn("--api-key ***", cleaned_malformed)
+
+        raw_bool_auth = "my-server --auth --model foo.gguf"
+        cleaned_bool_auth = ai_sampler.sanitize_cmd_str(raw_bool_auth)
+        self.assertIn("--model foo.gguf", cleaned_bool_auth)
+
+        raw_extra = (
+            f"vllm serve model --openai-api-key {tok_a} "
+            f"--access-token={tok_b} --client-secret {tok_c} HF_TOKEN={tok_b} TOKEN={tok_c}"
+        )
+        cleaned_extra = ai_sampler.sanitize_cmd_str(raw_extra)
+        for leaked in (tok_a, tok_b, tok_c):
+            self.assertNotIn(leaked, cleaned_extra)
+
+    def test_probe_server_health_returns_degraded_on_5xx(self):
+        err503 = ai_sampler.urllib.error.HTTPError(
+            "http://127.0.0.1:8080/health", 503, "Service Unavailable", {}, None
+        )
+        real_close = err503.close
+        err503.close = mock.Mock(wraps=real_close)
+        try:
+            with mock.patch.object(ai_sampler.urllib.request, "urlopen", side_effect=err503):
+                status, detail = ai_sampler.probe_server_health(8080, "llama-server")
+            self.assertEqual(status, "degraded")
+            self.assertIn("503", detail)
+            self.assertEqual(err503.close.call_count, 3)
+        finally:
+            real_close()
+
+    def test_ollama_unmatched_model_uses_none_pid_not_port(self):
+        ollama_status = {"models": [{"name": "qwen2.5:3b", "size_vram": None}]}
+        with mock.patch.dict(os.environ, {"OLLAMA_HOST": "https://ollama.example.com/api"}, clear=False), \
+                mock.patch.object(ai_sampler, "probe_server_health", return_value=("ready", "Responding at /api/tags")) as probe_mock:
+            servers = ai_sampler.scan_ai_processes({}, {}, {}, [], None, ollama_status)
+        self.assertEqual(len(servers), 1)
+        self.assertIsNone(servers[0]["pid"])
+        self.assertEqual(servers[0]["port"], 443)
+        self.assertEqual(servers[0]["endpoint_url"], "https://ollama.example.com/api/v1")
+        self.assertEqual(probe_mock.call_args.args[2], "https://ollama.example.com/api")
+
+    def test_ollama_daemon_and_endpoint_respect_ollama_host(self):
+        with mock.patch.dict(os.environ, {"OLLAMA_HOST": "http://127.0.0.1:11439"}, clear=False):
+            servers = ai_sampler.scan_ai_processes({}, {}, {}, [], None, {"models": []})
+        self.assertEqual(len(servers), 1)
+        self.assertEqual(servers[0]["port"], 11439)
+        self.assertEqual(servers[0]["endpoint_url"], "http://127.0.0.1:11439/v1")
+
+    def test_scan_ai_processes_does_not_mutate_health_state(self):
+        mock_store = mock.Mock()
+        with mock.patch.object(ai_sampler, "state_store", return_value=mock_store):
+            ai_sampler.scan_ai_processes({}, {}, {}, [], None, {"models": []})
+            mock_store.record_health_changes.assert_not_called()
+
+            with mock.patch.object(ai_sampler, "fetch_gpu_summary", return_value={
+                "gpu_available": False, "gpu_vendor": "none", "gpu_name": "", "gpu_count": 0,
+                "vram_total_mib": 0, "vram_used_mib": 0, "vram_free_mib": 0,
+                "gpu_util_pct": 0, "gpu_temp_c": None, "gpu_power_w": None,
+            }), mock.patch.object(ai_sampler, "fetch_gpu_apps", return_value={}), \
+                    mock.patch.object(ai_sampler, "fetch_listening_ports", return_value={}), \
+                    mock.patch.object(ai_sampler, "fetch_processes", return_value={}), \
+                    mock.patch.object(ai_sampler, "fetch_llama_router_status", return_value=None), \
+                    mock.patch.object(ai_sampler, "fetch_ollama_status", return_value=None), \
+                    mock.patch.object(ai_sampler, "fetch_ram_summary", return_value={"ram_total_mib": 1000, "ram_available_mib": 500, "ram_used_mib": 500}), \
+                    mock.patch.object(ai_sampler, "fetch_systemd_unit_states", return_value={}):
+                mock_store.recent_events.return_value = []
+                ai_sampler.collect_snapshot(persist_health=False)
+                mock_store.record_health_changes.assert_not_called()
+                ai_sampler.collect_snapshot(persist_health=True)
+                mock_store.record_health_changes.assert_called_once()
+
+    def test_ai_flags_with_type_option_not_ignored(self):
+        all_procs = {
+            600: {"pid": 600, "ppid": 1, "cpu": 1.0, "mem": 1.0, "rss_mib": 100, "anon_rss_mib": 90, "uptime": "01:00", "user": "user", "comm": "llama-server", "args": "llama-server --type=chat --port 8080"},
+            601: {"pid": 601, "ppid": 1, "cpu": 1.0, "mem": 1.0, "rss_mib": 100, "anon_rss_mib": 90, "uptime": "01:00", "user": "user", "comm": "chromium", "args": "chromium --type=renderer llama-server"},
+        }
+        servers = ai_sampler.scan_ai_processes({}, {600: [8080]}, all_procs, [], None, None)
+        self.assertEqual([s["pid"] for s in servers], [600])
+
+    def test_custom_preset_pattern_precedence(self):
+        all_procs = {
+            700: {"pid": 700, "ppid": 1, "cpu": 1.0, "mem": 1.0, "rss_mib": 200, "anon_rss_mib": 150, "uptime": "02:00", "user": "user", "comm": "llama-server", "args": "llama-server -m qwen-9b.gguf --port 8080"},
+        }
+        custom = [{"id": "qwen-9b", "name": "Qwen 9B Custom", "pattern": "qwen-9b", "cmd": "llama-server -m qwen-9b.gguf"}]
+        servers = ai_sampler.scan_ai_processes({}, {700: [8080]}, all_procs, custom, None, None)
+        self.assertEqual(len(servers), 1)
+        self.assertEqual(servers[0]["name"], "Qwen 9B Custom")
+        self.assertEqual(servers[0]["engine"], "qwen-9b")
 
     def test_parse_meminfo_and_ram_metrics(self):
         text = (
@@ -280,13 +450,28 @@ class TestPluginAssetsAndSafety(unittest.TestCase):
         self.assertEqual(manifest["id"], "omarchy-ai-sentinel")
 
     def test_panel_text_elements_explicitly_use_plain_text(self):
-        import re
         with open(os.path.join(REPO_ROOT, "Panel.qml"), encoding="utf-8") as f:
             source = f.read()
         blocks = re.findall(r"\bText\s*\{([^}]*)\}", source, flags=re.S)
         self.assertGreater(len(blocks), 10)
         for block in blocks:
             self.assertIn("textFormat: Text.PlainText", block, f"Missing PlainText in Text block: {block[:120]}")
+
+    def test_bar_widget_qml_safety_and_json_validation(self):
+        with open(os.path.join(REPO_ROOT, "BarWidget.qml"), encoding="utf-8") as f:
+            source = f.read()
+        for block in re.findall(r"\bText\s*\{([^}]*)\}", source, flags=re.S):
+            self.assertIn("textFormat: Text.PlainText", block)
+        self.assertIn("Array.isArray(", source)
+        self.assertIn('"server_count" in parsed', source)
+        self.assertIn('"gpu_available": false', source)
+
+    def test_panel_avoids_parent_parent_and_uses_refreshing_state(self):
+        with open(os.path.join(REPO_ROOT, "Panel.qml"), encoding="utf-8") as f:
+            source = f.read()
+        self.assertNotIn("parent.parent.", source)
+        self.assertGreaterEqual(len(re.findall(r"\bisSamplerRefreshing\b", source)), 2)
+        self.assertNotIn("width: serverCard.isStopping ? Style.space(82) : Style.space(56)", source)
 
     def test_dsh_command_falls_back_when_strata_preset_absent(self):
         with mock.patch.dict(os.environ, {"STRATA_PRESET_PATH": "/nonexistent/strata/preset.json"}):
@@ -299,9 +484,14 @@ class TestAICtl(unittest.TestCase):
         self._events_patcher = mock.patch.object(
             ai_ctl, "EVENTS_FILE", os.path.join(self._tmp.name, "events.json")
         )
+        self._presets_patcher = mock.patch.object(
+            ai_ctl, "CUSTOM_PRESETS_FILE", os.path.join(self._tmp.name, "custom_presets.json")
+        )
         self._events_patcher.start()
+        self._presets_patcher.start()
 
     def tearDown(self):
+        self._presets_patcher.stop()
         self._events_patcher.stop()
         self._tmp.cleanup()
 
@@ -342,7 +532,7 @@ class TestAICtl(unittest.TestCase):
             config_dir = os.path.join(tmp, ".config", "strata", "launch-presets")
             os.makedirs(config_dir)
             with open(os.path.join(config_dir, "compact-128k-2.json"), "w", encoding="utf-8") as f:
-                json.dump({"api_key": "sk-local-test-key"}, f)
+                json.dump({"api_key": "sk-" + "local-test-key"}, f)
             bin_dir = os.path.join(tmp, "bin")
             os.makedirs(bin_dir)
             marker = os.path.join(tmp, "marker")
@@ -355,7 +545,188 @@ class TestAICtl(unittest.TestCase):
             result = subprocess.run([launcher, "web"], env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             with open(marker, encoding="utf-8") as f:
-                self.assertEqual(f.read(), "sk-local-test-key|web")
+                self.assertEqual(f.read(), "sk-" + "local-test-key|web")
+
+    def test_dsh_local_strata_fails_cleanly_on_missing_empty_or_malformed_preset(self):
+        launcher = os.path.join(REPO_ROOT, "scripts", "dsh-local-strata")
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = subprocess.run(
+                [launcher, "web"],
+                env={**os.environ, "STRATA_PRESET_PATH": os.path.join(tmp, "missing.json")},
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(missing.returncode, 0)
+
+            malformed_path = os.path.join(tmp, "bad.json")
+            with open(malformed_path, "w", encoding="utf-8") as f:
+                f.write("{not valid json")
+            malformed = subprocess.run(
+                [launcher, "web"],
+                env={**os.environ, "STRATA_PRESET_PATH": malformed_path},
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(malformed.returncode, 0)
+
+            list_path = os.path.join(tmp, "list.json")
+            with open(list_path, "w", encoding="utf-8") as f:
+                f.write("[]")
+            list_json = subprocess.run(
+                [launcher, "web"],
+                env={**os.environ, "STRATA_PRESET_PATH": list_path},
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(list_json.returncode, 0)
+            self.assertNotIn("Traceback", list_json.stderr)
+
+            empty_path = os.path.join(tmp, "empty.json")
+            with open(empty_path, "w", encoding="utf-8") as f:
+                json.dump({"api_key": "   "}, f)
+            empty = subprocess.run(
+                [launcher, "web"],
+                env={**os.environ, "STRATA_PRESET_PATH": empty_path},
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(empty.returncode, 0)
+
+            valid_path = os.path.join(tmp, "valid.json")
+            with open(valid_path, "w", encoding="utf-8") as f:
+                json.dump({"api_key": "sk-" + "override-key"}, f)
+            bad_env = subprocess.run(
+                [launcher, "web"],
+                env={**os.environ, "STRATA_PRESET_PATH": valid_path, "STRATA_API_KEY_ENV": "BAD;CMD"},
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(bad_env.returncode, 0)
+
+            bin_dir = os.path.join(tmp, "bin")
+            os.makedirs(bin_dir)
+            marker = os.path.join(tmp, "marker")
+            fake_dsh = os.path.join(bin_dir, "dsh")
+            with open(fake_dsh, "w", encoding="utf-8") as f:
+                f.write("#!/bin/sh\nprintf '%s|%s' \"$CUSTOM_DSH_KEY\" \"$1\" > \"$MARKER\"\n")
+            os.chmod(fake_dsh, 0o700)
+            ok_env = subprocess.run(
+                [launcher, "web"],
+                env={
+                    **os.environ,
+                    "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                    "STRATA_PRESET_PATH": valid_path,
+                    "STRATA_API_KEY_ENV": "CUSTOM_DSH_KEY",
+                    "MARKER": marker,
+                },
+                capture_output=True, text=True,
+            )
+            self.assertEqual(ok_env.returncode, 0, ok_env.stderr)
+            with open(marker, encoding="utf-8") as f:
+                self.assertEqual(f.read(), "sk-" + "override-key|web")
+
+    def test_protected_comms_includes_truncated_portal_comm(self):
+        self.assertIn("xdg-desktop-por", ai_ctl.PROTECTED_COMMS)
+
+    def test_run_command_safely_blocks_forbidden_systemd_unit(self):
+        with mock.patch.object(ai_ctl.subprocess, "run") as run_mock:
+            for cmd in (
+                "systemctl --user start hyprland-session.service",
+                "systemctl --user --no-block start ok.service hyprland-session.service",
+                "systemctl start dbus.service",
+            ):
+                with self.subTest(cmd=cmd):
+                    self.assertFalse(ai_ctl.run_command_safely(cmd))
+            run_mock.assert_not_called()
+
+    def test_run_command_safely_handles_timeout_and_oserror(self):
+        with mock.patch.object(
+            ai_ctl.subprocess, "run", side_effect=subprocess.TimeoutExpired(["systemctl"], 3)
+        ):
+            self.assertFalse(ai_ctl.run_command_safely("systemctl --user start my-ai.service"))
+
+        with mock.patch.object(ai_ctl, "_resolve_executable", return_value="/bin/fake-ai"), \
+                mock.patch.object(ai_ctl.subprocess, "Popen", side_effect=OSError("exec format error")):
+            self.assertFalse(ai_ctl.run_command_safely("/bin/fake-ai --serve", label="Fake AI"))
+
+    def test_stop_all_batches_systemd_state_queries(self):
+        fake_sampler = mock.Mock()
+        fake_sampler.fetch_systemd_unit_states.return_value = {("ollama.service", "system"): "active"}
+        fake_sampler.fetch_gpu_apps.return_value = {}
+        fake_sampler.fetch_listening_ports.return_value = {}
+        fake_sampler.fetch_processes.return_value = {}
+        fake_sampler.scan_ai_processes.return_value = []
+        with mock.patch.object(ai_ctl, "unload_all_ollama_models", return_value=0), \
+                mock.patch.object(ai_ctl, "unload_llama_router", return_value=False), \
+                mock.patch.object(ai_ctl, "_load_sampler_module", return_value=fake_sampler), \
+                mock.patch.object(ai_ctl.subprocess, "check_output", side_effect=subprocess.CalledProcessError(1, "pgrep")), \
+                mock.patch.object(ai_ctl.subprocess, "run", return_value=mock.Mock(returncode=0, stdout="", stderr="")) as run_mock:
+            self.assertTrue(ai_ctl.stop_all())
+        fake_sampler.fetch_systemd_unit_states.assert_called_once()
+        # Only the active unit should be passed to `systemctl stop`
+        self.assertEqual(run_mock.call_count, 1)
+        self.assertEqual(run_mock.call_args.args[0], ["systemctl", "stop", "ollama.service"])
+
+        # Fallback when strict batch query returns None
+        fake_sampler.fetch_systemd_unit_states.return_value = None
+        with mock.patch.object(ai_ctl, "unload_all_ollama_models", return_value=0), \
+                mock.patch.object(ai_ctl, "unload_llama_router", return_value=False), \
+                mock.patch.object(ai_ctl, "_load_sampler_module", return_value=fake_sampler), \
+                mock.patch.object(ai_ctl.subprocess, "check_output", side_effect=subprocess.CalledProcessError(1, "pgrep")), \
+                mock.patch.object(ai_ctl.subprocess, "run", return_value=mock.Mock(returncode=3, stdout="", stderr="")) as fb_mock:
+            self.assertTrue(ai_ctl.stop_all())
+        self.assertGreater(fb_mock.call_count, 1)
+
+    def test_build_diagnostics_sanitizes_events_and_preserves_sampler_error(self):
+        secret = "sk-" + "diagSecretValue123"
+        fake_sampler = mock.Mock()
+        fake_sampler.collect_snapshot.return_value = {
+            "status": "active",
+            "gpu_available": True,
+            "is_warning": False,
+            "is_ram_warning": False,
+            "gpu_name": "RTX Test",
+            "gpu_vendor": "nvidia",
+            "gpu_total_mib": 16000,
+            "gpu_used_mib": 4000,
+            "gpu_free_mib": 12000,
+            "gpu_compute_pct": 10,
+            "gpu_temp_c": 52,
+            "gpu_power_w": 85,
+            "ram_total_mib": 32000,
+            "ram_used_mib": 8000,
+            "ram_available_mib": 24000,
+            "ram_used_pct": 25,
+            "ai_ram_mib": 1000,
+            "servers": [{
+                "name": "Llama Server",
+                "engine": "llama-server",
+                "model": "./models/Qwen.gguf",
+                "port": 8080,
+                "health_status": "ready",
+                "health_detail": f"token={secret} /home/alice/x",
+                "service_unit": "llama-server.service",
+                "service_scope": "user",
+                "vram_mib": 4000,
+                "rss_mib": 1200,
+                "anon_ram_mib": 800,
+                "cmd": f"llama-server --api-key {secret}",
+            }],
+            "presets": [],
+            "recent_events": [{"time": "2026-12-29T00:00:00+00:00", "kind": "error", "message": f"failed /home/alice", "detail": f"Bearer {secret}"}],
+        }
+        with mock.patch.object(ai_ctl, "_load_sampler_module", return_value=fake_sampler):
+            payload = json.loads(ai_ctl.build_diagnostics())
+        fake_sampler.collect_snapshot.assert_called_once_with(persist_health=False)
+        self.assertEqual(payload["schema_version"], 1)
+        self.assertEqual(payload["gpu"]["gpu_temp_c"], 52)
+        self.assertEqual(payload["servers"][0]["model"], "Qwen.gguf")
+        self.assertEqual(ai_ctl._sanitize_model_label(r"C:\Users\alice\models\qwen.gguf"), "qwen.gguf")
+        self.assertEqual(payload["servers"][0]["anon_ram_mib"], 800)
+        self.assertNotIn("cmd", payload["servers"][0])
+        serialized = json.dumps(payload)
+        self.assertNotIn(secret, serialized)
+        self.assertNotIn("/home/alice", serialized)
+
+        fake_sampler.collect_snapshot.side_effect = RuntimeError("boom")
+        with mock.patch.object(ai_ctl, "_load_sampler_module", return_value=fake_sampler):
+            err_payload = json.loads(ai_ctl.build_diagnostics())
+        self.assertIn("sampler_error", err_payload)
 
 
 if __name__ == "__main__":

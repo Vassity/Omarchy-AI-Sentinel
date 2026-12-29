@@ -18,7 +18,7 @@ BarWidget {
     "status": "idle",
     "badge_text": "AI",
     "server_count": 0,
-    "gpu_available": true,
+    "gpu_available": false,
     "gpu_name": "",
     "gpu_temp_c": null,
     "gpu_power_w": null,
@@ -45,7 +45,7 @@ BarWidget {
     "system_ram_pct": 0,
     "free_ram_pct": 100,
     "is_ram_warning": false,
-    "fit_recommendation": "Checking VRAM...",
+    "fit_recommendation": "",
     "presets": [],
     "servers": [],
     "recent_events": []
@@ -170,7 +170,13 @@ BarWidget {
       waitForEnd: true
       onStreamFinished: {
         try {
-          root.aiData = JSON.parse(samplerOut.text)
+          var parsed = JSON.parse(samplerOut.text)
+          if (
+            parsed && typeof parsed === "object" && !Array.isArray(parsed)
+            && "status" in parsed && "server_count" in parsed && Array.isArray(parsed.servers)
+          ) {
+            root.aiData = parsed
+          }
         } catch (e) {
           if (samplerOut.text && samplerOut.text.trim().length > 0) {
             console.warn("[AI Sentinel] sampler JSON parse error:", e)

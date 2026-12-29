@@ -21,7 +21,7 @@ No third-party Python dependencies are required — the backend uses the standar
 
 ## Adding a New AI Backend
 
-1. Add the engine pattern to `patterns` in `scripts/ai-sampler.py` (prefer boundary-checked patterns for short names ≤ 4 chars).
+1. Add the engine pattern to `_BUILTIN_PATTERNS` in `scripts/ai-sampler.py` (prefer boundary-checked patterns for short names ≤ 4 chars).
 2. If it runs as a systemd unit, add its prefix to `ALLOWED_AI_SERVICE_PREFIXES` in `scripts/sentinel_state.py`.
 3. Add a unit test simulating its process tree and listening port.
 4. Run `python3 -m unittest discover -s tests -v` and `omarchy plugin validate .`.

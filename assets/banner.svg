@@ -55,7 +55,7 @@
   <!-- Title & Tagline -->
   <text x="248" y="122" font-family="Inter, 'Segoe UI', system-ui, -apple-system, sans-serif" font-size="56" font-weight="800" fill="#f8fafc" letter-spacing="-1.2">AI Sentinel</text>
   <rect x="548" y="88" width="66" height="28" rx="14" fill="#1e293b" stroke="#38bdf8" stroke-opacity="0.55" stroke-width="1.2"/>
-  <text x="581" y="107" text-anchor="middle" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="13" font-weight="700" fill="#38bdf8">v1.5.0</text>
+  <text x="581" y="107" text-anchor="middle" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="13" font-weight="700" fill="#38bdf8">v1.5.1</text>
 
   <text x="250" y="162" font-family="Inter, 'Segoe UI', system-ui, -apple-system, sans-serif" font-size="21" font-weight="500" fill="#cbd5e1">Local AI server supervisor &amp; VRAM telemetry</text>
   <text x="250" y="191" font-family="Inter, 'Segoe UI', system-ui, -apple-system, sans-serif" font-size="16" fill="#94a3b8">Built natively for Omarchy Linux &amp; Quickshell</text>

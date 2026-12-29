@@ -26,7 +26,7 @@ Panel {
     "status": "idle",
     "badge_text": "AI",
     "server_count": 0,
-    "gpu_available": true,
+    "gpu_available": false,
     "gpu_name": "",
     "gpu_temp_c": null,
     "gpu_power_w": null,
@@ -53,7 +53,7 @@ Panel {
     "system_ram_pct": 0,
     "free_ram_pct": 100,
     "is_ram_warning": false,
-    "fit_recommendation": "Checking VRAM...",
+    "fit_recommendation": "",
     "presets": [],
     "servers": [],
     "recent_events": []
@@ -263,7 +263,7 @@ Panel {
       if (!msg) msg = root.activeCtlFallback
 
       if (exitCode !== 0) {
-        root.showToast(msg || "Action failed", true)
+        root.showToast(msg || strings.t("actionFailed", "Action failed"), true)
         if (root.activeCtlKind === "start") root.launchingPresetId = ""
         if (root.activeCtlKind === "stop-all") root.releasingAll = false
         if (root.activeCtlKind === "stop" && root.activeCtlTarget) {
@@ -291,7 +291,11 @@ Panel {
 
       ctlProcess.stdoutText = ""
       ctlProcess.stderrText = ""
-      root.triggerBurstRefresh()
+      if (root.activeCtlKind === "copy-diagnostics") {
+        root.refresh()
+      } else if (root.activeCtlKind !== "copy") {
+        root.triggerBurstRefresh()
+      }
 
       if (root.ctlQueue.length > 0) {
         var next = root.ctlQueue[0]
@@ -611,6 +615,8 @@ Panel {
               PanelActionButton {
                 id: refreshBtn
                 iconText: "↻"
+                opacity: root.isSamplerRefreshing ? 0.55 : 1.0
+                Behavior on opacity { NumberAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic } }
                 tooltipText: strings.t("refreshTooltip", "Refresh GPU & AI Status (R)")
                 onClicked: {
                   spinAnim.restart()
@@ -782,7 +788,7 @@ Panel {
                 aiPct: root.aiData.ai_vram_pct || 0
                 aiText: strings.t("aiLabel", "AI") + ": " + (root.aiData.total_ai_vram_gb || "0 MB")
                 systemText: strings.t("systemLabel", "System") + ": " + (root.aiData.system_vram_gb || "0 GB")
-                freeText: strings.t("freeLabel", "Free") + ": " + (root.aiData.gpu_free_gb || "0 GB")
+                freeText: strings.t("freeLabel", "Free") + ": " + (root.aiData.gpu_available ? (root.aiData.gpu_free_gb || "0 GB") : "N/A")
                 isWarning: root.aiData.is_warning === true
               }
 
@@ -862,7 +868,7 @@ Panel {
                   width: parent.width - Style.space(12)
                   horizontalAlignment: Text.AlignHCenter
                   elide: Text.ElideRight
-                  text: root.aiData.fit_recommendation || "Computing headroom..."
+                  text: root.aiData.fit_recommendation || (root.isSamplerRefreshing ? strings.t("checkingVram", "Checking VRAM...") : strings.t("computingHeadroom", "Computing headroom..."))
                   font.family: Style.font.family
                   font.pixelSize: Style.font.caption
                   font.bold: true
@@ -1004,7 +1010,7 @@ Panel {
                   width: parent.width
                   height: Style.space(26)
 
-                  Row {
+                  RowLayout {
                     anchors.left: parent.left
                     anchors.right: actionsRow.left
                     anchors.rightMargin: Style.space(8)
@@ -1017,7 +1023,7 @@ Panel {
                       text: "●"
                       color: serverCard.isStopping ? Commons.Color.warning : Commons.Color.accent
                       font.pixelSize: Style.font.caption
-                      anchors.verticalCenter: parent.verticalCenter
+                      Layout.alignment: Qt.AlignVCenter
                     }
                     Text {
                       textFormat: Text.PlainText
@@ -1027,24 +1033,29 @@ Panel {
                       font.bold: true
                       color: Commons.Color.foreground
                       elide: Text.ElideRight
-                      width: Math.max(0, Math.min(implicitWidth, parent.width - Style.space(14) - (svcBadge.visible ? svcBadge.width + Style.space(6) : 0)))
-                      anchors.verticalCenter: parent.verticalCenter
+                      Layout.fillWidth: true
+                      Layout.minimumWidth: 0
+                      Layout.alignment: Qt.AlignVCenter
                     }
                     Rectangle {
                       id: svcBadge
                       visible: !!modelData.service_unit
-                      height: Style.space(16)
-                      width: svcBadgeText.implicitWidth + Style.space(8)
+                      Layout.preferredHeight: Style.space(16)
+                      Layout.preferredWidth: Math.min(Style.space(110), svcBadgeText.implicitWidth + Style.space(8))
+                      Layout.maximumWidth: Style.space(110)
+                      Layout.alignment: Qt.AlignVCenter
                       radius: root.getRounding(3)
                       color: Util.alpha(Commons.Color.foreground, 0.10)
                       border.width: 1
                       border.color: Util.alpha(Commons.Color.foreground, 0.18)
-                      anchors.verticalCenter: parent.verticalCenter
 
                       Text {
                         id: svcBadgeText
                         textFormat: Text.PlainText
                         anchors.centerIn: parent
+                        width: parent.width - Style.space(6)
+                        horizontalAlignment: Text.AlignHCenter
+                        elide: Text.ElideRight
                         text: "systemd · " + (modelData.service_scope || "?")
                         font.family: Style.font.family
                         font.pixelSize: Math.max(9, Style.font.caption - 2)
@@ -1061,6 +1072,7 @@ Panel {
 
                     // Copy Endpoint button
                     Rectangle {
+                      id: copyBtn
                       readonly property bool isCopied: root.copiedEndpointUrl.length > 0 && root.copiedEndpointUrl === modelData.endpoint_url
                       visible: !!modelData.endpoint_url && modelData.endpoint_url.length > 0
                       width: copyRow.implicitWidth + Style.space(14)
@@ -1079,18 +1091,18 @@ Panel {
                         spacing: Style.space(3)
                         Text {
                           textFormat: Text.PlainText
-                          text: parent.parent.isCopied ? "✓" : "📋"
+                          text: copyBtn.isCopied ? "✓" : "📋"
                           font.pixelSize: Style.font.caption
-                          color: parent.parent.isCopied ? Commons.Color.accent : Commons.Color.foreground
+                          color: copyBtn.isCopied ? Commons.Color.accent : Commons.Color.foreground
                           anchors.verticalCenter: parent.verticalCenter
                         }
                         Text {
                           textFormat: Text.PlainText
-                          text: parent.parent.isCopied ? strings.t("copied", "Copied") : strings.t("url", "URL")
+                          text: copyBtn.isCopied ? strings.t("copied", "Copied") : strings.t("url", "URL")
                           font.family: Style.font.family
                           font.pixelSize: Style.font.caption
                           font.bold: true
-                          color: parent.parent.isCopied ? Commons.Color.accent : Commons.Color.foreground
+                          color: copyBtn.isCopied ? Commons.Color.accent : Commons.Color.foreground
                           anchors.verticalCenter: parent.verticalCenter
                         }
                       }
@@ -1112,7 +1124,7 @@ Panel {
                     // Save / Pin button if not already a saved preset
                     Rectangle {
                       visible: !modelData.is_saved
-                      width: Style.space(56)
+                      width: Math.max(Style.space(56), pinBtnText.implicitWidth + Style.space(14))
                       height: Style.space(24)
                       radius: root.getRounding(4)
                       color: pinArea.containsMouse ? Util.alpha(Commons.Color.accent, 0.35) : Util.alpha(Commons.Color.accent, 0.20)
@@ -1121,6 +1133,7 @@ Panel {
                       Behavior on color { ColorAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic } }
 
                       Text {
+                        id: pinBtnText
                         textFormat: Text.PlainText
                         anchors.centerIn: parent
                         text: strings.t("pin", "+ Pin")
@@ -1148,13 +1161,14 @@ Panel {
                     Rectangle {
                       id: stopBtn
                       visible: modelData.can_stop !== false
-                      width: serverCard.isStopping ? Style.space(82) : Style.space(56)
+                      width: Math.max(Style.space(56), stopBtnText.implicitWidth + Style.space(16))
                       height: Style.space(24)
                       radius: root.getRounding(4)
                       color: serverCard.isStopping ? Commons.Color.warning : (stopArea.containsMouse ? Qt.darker(Commons.Color.urgent, 1.15) : Commons.Color.urgent)
                       Behavior on color { ColorAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic } }
 
                       Text {
+                        id: stopBtnText
                         textFormat: Text.PlainText
                         anchors.centerIn: parent
                         text: serverCard.isStopping
